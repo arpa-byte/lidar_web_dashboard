@@ -1,0 +1,1478 @@
+#!/usr/bin/env python3
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import threading
+import time
+from pathlib import Path
+from typing import Any, Optional, Set
+
+import numpy as np
+import rclpy
+import sensor_msgs_py.point_cloud2 as pc2
+import yaml
+
+from aiohttp import WSMsgType, web
+from geometry_msgs.msg import PoseArray
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import (
+    QoSHistoryPolicy,
+    QoSProfile,
+    QoSReliabilityPolicy,
+)
+from sensor_msgs.msg import LaserScan, PointCloud2
+
+
+# =============================================================================
+# Paths and configuration
+# =============================================================================
+
+SCRIPT_DIRECTORY = Path(__file__).resolve().parent
+CONFIG_PATH = SCRIPT_DIRECTORY / "dashboard_config.yaml"
+
+
+def load_configuration() -> dict[str, Any]:
+    """Load and validate the dashboard YAML configuration."""
+
+    if not CONFIG_PATH.is_file():
+        raise FileNotFoundError(
+            f"Dashboard configuration does not exist: {CONFIG_PATH}"
+        )
+
+    with CONFIG_PATH.open("r", encoding="utf-8") as config_file:
+        configuration = yaml.safe_load(config_file)
+
+    if not isinstance(configuration, dict):
+        raise ValueError(
+            "dashboard_config.yaml must contain a YAML mapping."
+        )
+
+    required_sections = (
+        "server",
+        "streams",
+        "timing",
+        "rendering",
+        "point_cloud",
+        "laser_scan",
+        "detections",
+    )
+
+    for section_name in required_sections:
+        if section_name not in configuration:
+            raise ValueError(
+                f"Missing configuration section: {section_name}"
+            )
+
+    required_streams = (
+        "cloud",
+        "scan",
+        "drow3",
+        "tracks",
+        "tf",
+    )
+
+    streams = configuration["streams"]
+
+    if not isinstance(streams, dict):
+        raise ValueError(
+            "The streams configuration must be a YAML mapping."
+        )
+
+    for stream_name in required_streams:
+        if stream_name not in streams:
+            raise ValueError(
+                f"Missing stream configuration: {stream_name}"
+            )
+
+    return configuration
+
+
+CONFIG = load_configuration()
+
+
+# =============================================================================
+# Shared application state
+# =============================================================================
+
+class DashboardState:
+    """Shared state between the ROS thread and aiohttp event loop."""
+
+    def __init__(self) -> None:
+        self.event_loop: Optional[asyncio.AbstractEventLoop] = None
+
+        # Async events used to wake individual broadcast loops.
+        self.cloud_event: Optional[asyncio.Event] = None
+        self.scan_event: Optional[asyncio.Event] = None
+        self.detection_event: Optional[asyncio.Event] = None
+
+        # Connected browser clients per stream.
+        self.cloud_clients: Set[web.WebSocketResponse] = set()
+        self.scan_clients: Set[web.WebSocketResponse] = set()
+        self.detection_clients: Set[web.WebSocketResponse] = set()
+
+        # Locks protecting data shared between ROS and asyncio threads.
+        self.cloud_lock = threading.Lock()
+        self.scan_lock = threading.Lock()
+        self.detection_lock = threading.Lock()
+
+        # Latest-frame-only stream buffers.
+        self.latest_cloud: Optional[bytes] = None
+        self.latest_scan: Optional[str] = None
+        self.latest_detections: Optional[str] = None
+
+        # Total number of ROS messages received.
+        self.cloud_received_count = 0
+        self.scan_received_count = 0
+        self.detection_received_count = 0
+
+        # Last ROS-message arrival time.
+        self.cloud_last_received_monotonic: Optional[float] = None
+        self.scan_last_received_monotonic: Optional[float] = None
+        self.detection_last_received_monotonic: Optional[float] = None
+
+        self.ros_thread: Optional[threading.Thread] = None
+        self.ros_node: Optional["DashboardRosNode"] = None
+
+
+STATE = DashboardState()
+
+
+# =============================================================================
+# ROS message conversion
+# =============================================================================
+
+def point_cloud_to_z_up(
+    message: PointCloud2,
+) -> Optional[bytes]:
+    """
+    Convert PointCloud2 XYZ fields to packed viewer XYZ float32 data.
+
+    Viewer coordinates:
+        ROS x  -> viewer x
+        ROS z  -> viewer y
+        ROS -y -> viewer z
+    """
+
+    points = pc2.read_points(
+        message,
+        field_names=("x", "y", "z"),
+        skip_nans=True,
+    )
+
+    if points.size == 0:
+        return None
+
+    x = np.asarray(
+        points["x"],
+        dtype=np.float32,
+    )
+
+    y = np.asarray(
+        points["y"],
+        dtype=np.float32,
+    )
+
+    z = np.asarray(
+        points["z"],
+        dtype=np.float32,
+    )
+
+    output = np.empty(
+        (x.shape[0], 3),
+        dtype=np.float32,
+    )
+
+    output[:, 0] = x
+    output[:, 1] = z
+    output[:, 2] = -y
+
+    return output.tobytes()
+
+
+def laser_scan_to_json(
+    message: LaserScan,
+    topic_name: str,
+) -> str:
+    """Convert LaserScan to compact browser-ready JSON."""
+
+    points: list[list[float]] = []
+
+    angle = float(message.angle_min)
+
+    for range_value in message.ranges:
+        current_range = float(range_value)
+
+        if (
+            math.isfinite(current_range)
+            and current_range >= message.range_min
+            and current_range <= message.range_max
+        ):
+            x = current_range * math.cos(angle)
+            y = current_range * math.sin(angle)
+
+            points.append([x, y])
+
+        angle += float(message.angle_increment)
+
+    payload = {
+        "type": "laser_scan",
+        "topic": topic_name,
+        "frame_id": message.header.frame_id,
+        "stamp": {
+            "sec": message.header.stamp.sec,
+            "nanosec": message.header.stamp.nanosec,
+        },
+        "angle_min": float(message.angle_min),
+        "angle_max": float(message.angle_max),
+        "angle_increment": float(message.angle_increment),
+        "range_min": float(message.range_min),
+        "range_max": float(message.range_max),
+        "beam_count": len(message.ranges),
+        "valid_point_count": len(points),
+        "points": points,
+    }
+
+    return json.dumps(
+        payload,
+        separators=(",", ":"),
+    )
+
+
+def pose_array_to_json(
+    message: PoseArray,
+    topic_name: str,
+) -> str:
+    """
+    Convert a PoseArray containing DROW3 person detections to JSON.
+
+    PoseArray does not provide persistent track IDs or confidence values.
+    The index values generated here are local to the current message only.
+    """
+
+    detections: list[dict[str, Any]] = []
+
+    for index, pose in enumerate(message.poses):
+        detections.append(
+            {
+                "index": index,
+                "x": float(pose.position.x),
+                "y": float(pose.position.y),
+                "z": float(pose.position.z),
+                "orientation": {
+                    "x": float(pose.orientation.x),
+                    "y": float(pose.orientation.y),
+                    "z": float(pose.orientation.z),
+                    "w": float(pose.orientation.w),
+                },
+            }
+        )
+
+    payload = {
+        "type": "person_detections",
+        "topic": topic_name,
+        "frame_id": message.header.frame_id,
+        "stamp": {
+            "sec": message.header.stamp.sec,
+            "nanosec": message.header.stamp.nanosec,
+        },
+        "detection_count": len(detections),
+        "detections": detections,
+    }
+
+    return json.dumps(
+        payload,
+        separators=(",", ":"),
+    )
+
+
+# =============================================================================
+# ROS node
+# =============================================================================
+
+class DashboardRosNode(Node):
+    """ROS 2 subscriptions used by the web dashboard."""
+
+    def __init__(self) -> None:
+        super().__init__("unitree_dashboard")
+
+        stream_config = CONFIG["streams"]
+
+        self.cloud_config = stream_config["cloud"]
+        self.scan_config = stream_config["scan"]
+        self.detection_config = stream_config["drow3"]
+
+        self.cloud_subscription = None
+        self.scan_subscription = None
+        self.detection_subscription = None
+
+        self.create_cloud_subscription()
+        self.create_scan_subscription()
+        self.create_detection_subscription()
+
+    @staticmethod
+    def create_sensor_qos(
+        stream_configuration: dict[str, Any],
+    ) -> QoSProfile:
+        """Create a BEST_EFFORT sensor-style QoS profile."""
+
+        return QoSProfile(
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=int(
+                stream_configuration.get(
+                    "qos_depth",
+                    10,
+                )
+            ),
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+        )
+
+    def create_cloud_subscription(self) -> None:
+        if not self.cloud_config.get("enabled", False):
+            self.get_logger().info(
+                "Cloud stream is disabled in dashboard_config.yaml"
+            )
+            return
+
+        topic_name = str(
+            self.cloud_config["ros_topic"]
+        )
+
+        self.cloud_subscription = self.create_subscription(
+            PointCloud2,
+            topic_name,
+            self.cloud_callback,
+            self.create_sensor_qos(
+                self.cloud_config
+            ),
+        )
+
+        self.get_logger().info(
+            f"Cloud subscription: {topic_name}"
+        )
+
+    def create_scan_subscription(self) -> None:
+        if not self.scan_config.get("enabled", False):
+            self.get_logger().info(
+                "LaserScan stream is disabled in dashboard_config.yaml"
+            )
+            return
+
+        topic_name = str(
+            self.scan_config["ros_topic"]
+        )
+
+        self.scan_subscription = self.create_subscription(
+            LaserScan,
+            topic_name,
+            self.scan_callback,
+            self.create_sensor_qos(
+                self.scan_config
+            ),
+        )
+
+        self.get_logger().info(
+            f"LaserScan subscription: {topic_name}"
+        )
+
+    def create_detection_subscription(self) -> None:
+        if not self.detection_config.get("enabled", False):
+            self.get_logger().info(
+                "DROW3 detection stream is disabled "
+                "in dashboard_config.yaml"
+            )
+            return
+
+        topic_name = str(
+            self.detection_config["ros_topic"]
+        )
+
+        self.detection_subscription = self.create_subscription(
+            PoseArray,
+            topic_name,
+            self.detection_callback,
+            self.create_sensor_qos(
+                self.detection_config
+            ),
+        )
+
+        self.get_logger().info(
+            f"DROW3 detection subscription: {topic_name}"
+        )
+
+    def cloud_callback(
+        self,
+        message: PointCloud2,
+    ) -> None:
+        try:
+            encoded_cloud = point_cloud_to_z_up(
+                message
+            )
+        except Exception as error:
+            self.get_logger().error(
+                f"PointCloud conversion failed: {error}"
+            )
+            return
+
+        if encoded_cloud is None:
+            return
+
+        with STATE.cloud_lock:
+            STATE.latest_cloud = encoded_cloud
+            STATE.cloud_received_count += 1
+            STATE.cloud_last_received_monotonic = time.monotonic()
+
+        if (
+            STATE.event_loop is not None
+            and STATE.cloud_event is not None
+            and STATE.cloud_clients
+        ):
+            STATE.event_loop.call_soon_threadsafe(
+                STATE.cloud_event.set
+            )
+
+    def scan_callback(
+        self,
+        message: LaserScan,
+    ) -> None:
+        try:
+            encoded_scan = laser_scan_to_json(
+                message,
+                str(self.scan_config["ros_topic"]),
+            )
+        except Exception as error:
+            self.get_logger().error(
+                f"LaserScan conversion failed: {error}"
+            )
+            return
+
+        with STATE.scan_lock:
+            STATE.latest_scan = encoded_scan
+            STATE.scan_received_count += 1
+            STATE.scan_last_received_monotonic = time.monotonic()
+
+        if (
+            STATE.event_loop is not None
+            and STATE.scan_event is not None
+            and STATE.scan_clients
+        ):
+            STATE.event_loop.call_soon_threadsafe(
+                STATE.scan_event.set
+            )
+
+    def detection_callback(
+        self,
+        message: PoseArray,
+    ) -> None:
+        try:
+            encoded_detections = pose_array_to_json(
+                message,
+                str(self.detection_config["ros_topic"]),
+            )
+        except Exception as error:
+            self.get_logger().error(
+                f"DROW3 detection conversion failed: {error}"
+            )
+            return
+
+        with STATE.detection_lock:
+            STATE.latest_detections = encoded_detections
+            STATE.detection_received_count += 1
+            STATE.detection_last_received_monotonic = time.monotonic()
+
+        if (
+            STATE.event_loop is not None
+            and STATE.detection_event is not None
+            and STATE.detection_clients
+        ):
+            STATE.event_loop.call_soon_threadsafe(
+                STATE.detection_event.set
+            )
+
+
+def ros_thread_main() -> None:
+    """Run the ROS executor in its own thread."""
+
+    try:
+        rclpy.init()
+
+        node = DashboardRosNode()
+        STATE.ros_node = node
+
+        try:
+            rclpy.spin(node)
+        except ExternalShutdownException:
+            pass
+        finally:
+            node.destroy_node()
+            STATE.ros_node = None
+
+    except Exception as error:
+        print(
+            f"ROS dashboard thread failed: {error}",
+            flush=True,
+        )
+
+    finally:
+        if rclpy.ok():
+            try:
+                rclpy.shutdown()
+            except Exception:
+                pass
+
+
+# =============================================================================
+# WebSocket sending helpers
+# =============================================================================
+
+async def send_cloud_to_client(
+    websocket: web.WebSocketResponse,
+    payload: bytes,
+) -> None:
+    try:
+        await websocket.send_bytes(payload)
+    except Exception:
+        STATE.cloud_clients.discard(websocket)
+
+
+async def send_scan_to_client(
+    websocket: web.WebSocketResponse,
+    payload: str,
+) -> None:
+    try:
+        await websocket.send_str(payload)
+    except Exception:
+        STATE.scan_clients.discard(websocket)
+
+
+async def send_detections_to_client(
+    websocket: web.WebSocketResponse,
+    payload: str,
+) -> None:
+    try:
+        await websocket.send_str(payload)
+    except Exception:
+        STATE.detection_clients.discard(websocket)
+
+
+# =============================================================================
+# Broadcast loops
+# =============================================================================
+
+async def cloud_broadcast_loop(
+    application: web.Application,
+) -> None:
+    """Broadcast the newest cloud to connected cloud clients."""
+
+    del application
+
+    cloud_config = CONFIG["streams"]["cloud"]
+
+    maximum_fps = float(
+        cloud_config.get(
+            "maximum_fps",
+            15.0,
+        )
+    )
+
+    if maximum_fps <= 0:
+        raise ValueError(
+            "Cloud maximum_fps must be greater than zero."
+        )
+
+    minimum_period = 1.0 / maximum_fps
+    event_loop = asyncio.get_running_loop()
+    last_send_time = 0.0
+
+    assert STATE.cloud_event is not None
+
+    while True:
+        await STATE.cloud_event.wait()
+        STATE.cloud_event.clear()
+
+        now = event_loop.time()
+        remaining = minimum_period - (now - last_send_time)
+
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
+        with STATE.cloud_lock:
+            payload = STATE.latest_cloud
+
+        if payload is None or not STATE.cloud_clients:
+            continue
+
+        clients = tuple(
+            STATE.cloud_clients
+        )
+
+        await asyncio.gather(
+            *(
+                send_cloud_to_client(
+                    websocket,
+                    payload,
+                )
+                for websocket in clients
+            ),
+            return_exceptions=True,
+        )
+
+        last_send_time = event_loop.time()
+
+
+async def scan_broadcast_loop(
+    application: web.Application,
+) -> None:
+    """Broadcast the newest LaserScan to connected scan clients."""
+
+    del application
+
+    scan_config = CONFIG["streams"]["scan"]
+
+    maximum_fps = float(
+        scan_config.get(
+            "maximum_fps",
+            15.0,
+        )
+    )
+
+    if maximum_fps <= 0:
+        raise ValueError(
+            "Scan maximum_fps must be greater than zero."
+        )
+
+    minimum_period = 1.0 / maximum_fps
+    event_loop = asyncio.get_running_loop()
+    last_send_time = 0.0
+
+    assert STATE.scan_event is not None
+
+    while True:
+        await STATE.scan_event.wait()
+        STATE.scan_event.clear()
+
+        now = event_loop.time()
+        remaining = minimum_period - (now - last_send_time)
+
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
+        with STATE.scan_lock:
+            payload = STATE.latest_scan
+
+        if payload is None or not STATE.scan_clients:
+            continue
+
+        clients = tuple(
+            STATE.scan_clients
+        )
+
+        await asyncio.gather(
+            *(
+                send_scan_to_client(
+                    websocket,
+                    payload,
+                )
+                for websocket in clients
+            ),
+            return_exceptions=True,
+        )
+
+        last_send_time = event_loop.time()
+
+
+async def detection_broadcast_loop(
+    application: web.Application,
+) -> None:
+    """Broadcast the newest DROW3 detections to connected clients."""
+
+    del application
+
+    detection_config = CONFIG["streams"]["drow3"]
+
+    maximum_fps = float(
+        detection_config.get(
+            "maximum_fps",
+            15.0,
+        )
+    )
+
+    if maximum_fps <= 0:
+        raise ValueError(
+            "Detection maximum_fps must be greater than zero."
+        )
+
+    minimum_period = 1.0 / maximum_fps
+    event_loop = asyncio.get_running_loop()
+    last_send_time = 0.0
+
+    assert STATE.detection_event is not None
+
+    while True:
+        await STATE.detection_event.wait()
+        STATE.detection_event.clear()
+
+        now = event_loop.time()
+        remaining = minimum_period - (now - last_send_time)
+
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
+        with STATE.detection_lock:
+            payload = STATE.latest_detections
+
+        if payload is None or not STATE.detection_clients:
+            continue
+
+        clients = tuple(
+            STATE.detection_clients
+        )
+
+        await asyncio.gather(
+            *(
+                send_detections_to_client(
+                    websocket,
+                    payload,
+                )
+                for websocket in clients
+            ),
+            return_exceptions=True,
+        )
+
+        last_send_time = event_loop.time()
+
+
+# =============================================================================
+# WebSocket handlers
+# =============================================================================
+
+async def cloud_websocket_handler(
+    request: web.Request,
+) -> web.WebSocketResponse:
+    websocket = web.WebSocketResponse(
+        heartbeat=20,
+        compress=False,
+        max_msg_size=0,
+    )
+
+    await websocket.prepare(request)
+
+    STATE.cloud_clients.add(websocket)
+
+    remote = request.remote
+
+    print(
+        f"Cloud client connected: {remote}; "
+        f"clients={len(STATE.cloud_clients)}",
+        flush=True,
+    )
+
+    try:
+        async for message in websocket:
+            if message.type == WSMsgType.ERROR:
+                print(
+                    "Cloud WebSocket error: "
+                    f"{websocket.exception()}",
+                    flush=True,
+                )
+                break
+    finally:
+        STATE.cloud_clients.discard(websocket)
+
+        print(
+            f"Cloud client disconnected: {remote}; "
+            f"clients={len(STATE.cloud_clients)}",
+            flush=True,
+        )
+
+    return websocket
+
+
+async def scan_websocket_handler(
+    request: web.Request,
+) -> web.WebSocketResponse:
+    websocket = web.WebSocketResponse(
+        heartbeat=20,
+        compress=False,
+        max_msg_size=0,
+    )
+
+    await websocket.prepare(request)
+
+    STATE.scan_clients.add(websocket)
+
+    remote = request.remote
+
+    print(
+        f"Scan client connected: {remote}; "
+        f"clients={len(STATE.scan_clients)}",
+        flush=True,
+    )
+
+    try:
+        async for message in websocket:
+            if message.type == WSMsgType.ERROR:
+                print(
+                    "Scan WebSocket error: "
+                    f"{websocket.exception()}",
+                    flush=True,
+                )
+                break
+    finally:
+        STATE.scan_clients.discard(websocket)
+
+        print(
+            f"Scan client disconnected: {remote}; "
+            f"clients={len(STATE.scan_clients)}",
+            flush=True,
+        )
+
+    return websocket
+
+
+async def detection_websocket_handler(
+    request: web.Request,
+) -> web.WebSocketResponse:
+    websocket = web.WebSocketResponse(
+        heartbeat=20,
+        compress=False,
+        max_msg_size=0,
+    )
+
+    await websocket.prepare(request)
+
+    STATE.detection_clients.add(websocket)
+
+    remote = request.remote
+
+    print(
+        f"Detection client connected: {remote}; "
+        f"clients={len(STATE.detection_clients)}",
+        flush=True,
+    )
+
+    try:
+        async for message in websocket:
+            if message.type == WSMsgType.ERROR:
+                print(
+                    "Detection WebSocket error: "
+                    f"{websocket.exception()}",
+                    flush=True,
+                )
+                break
+    finally:
+        STATE.detection_clients.discard(websocket)
+
+        print(
+            f"Detection client disconnected: {remote}; "
+            f"clients={len(STATE.detection_clients)}",
+            flush=True,
+        )
+
+    return websocket
+
+
+# =============================================================================
+# HTTP API
+# =============================================================================
+
+def websocket_url_for_request(
+    request: web.Request,
+    path: Optional[str],
+) -> Optional[str]:
+    """Build a browser-accessible WebSocket URL for the current server."""
+
+    if not path:
+        return None
+
+    scheme = (
+        "wss"
+        if request.scheme == "https"
+        else "ws"
+    )
+
+    return f"{scheme}://{request.host}{path}"
+
+
+async def api_config_handler(
+    request: web.Request,
+) -> web.Response:
+    """Return normalized configuration consumed by the frontend."""
+
+    streams = CONFIG["streams"]
+
+    cloud_config = streams["cloud"]
+    scan_config = streams["scan"]
+    drow_config = streams["drow3"]
+    tracks_config = streams["tracks"]
+    tf_config = streams["tf"]
+
+    response = {
+        "dashboard": {
+            "title": "Unitree Go2 Perception Dashboard",
+            "subtitle": "Unified dashboard server",
+            "host": request.host.split(":")[0],
+        },
+
+        "timing": {
+            "staleAfterMs": int(
+                CONFIG["timing"]["stale_after_ms"]
+            ),
+            "reconnectDelayMs": int(
+                CONFIG["timing"]["reconnect_delay_ms"]
+            ),
+        },
+
+        "rendering": {
+            "maximumPixelRatio": float(
+                CONFIG["rendering"]["maximum_pixel_ratio"]
+            ),
+            "maximumHistoryFrames": int(
+                CONFIG["rendering"]["maximum_history_frames"]
+            ),
+        },
+
+        "views": [
+            {
+                "id": "cloudView",
+                "label": cloud_config["label"],
+                "enabled": bool(
+                    cloud_config["enabled"]
+                ),
+                "renderer": cloud_config["renderer"],
+                "source": {
+                    "rosTopic": cloud_config["ros_topic"],
+                    "rosType": cloud_config["ros_type"],
+                    "transport": "binary-websocket",
+                    "browserEndpoint": websocket_url_for_request(
+                        request,
+                        cloud_config["websocket_path"],
+                    ),
+                },
+            },
+
+            {
+                "id": "scanView",
+                "label": scan_config["label"],
+                "enabled": bool(
+                    scan_config["enabled"]
+                ),
+                "renderer": scan_config["renderer"],
+                "source": {
+                    "rosTopic": scan_config["ros_topic"],
+                    "rosType": scan_config["ros_type"],
+                    "transport": "json-websocket",
+                    "browserEndpoint": websocket_url_for_request(
+                        request,
+                        scan_config["websocket_path"],
+                    ),
+                },
+            },
+
+            {
+                "id": "drowView",
+                "label": drow_config["label"],
+                "enabled": bool(
+                    drow_config["enabled"]
+                ),
+                "renderer": drow_config["renderer"],
+                "source": {
+                    "rosTopic": drow_config["ros_topic"],
+                    "rosType": drow_config["ros_type"],
+                    "transport": (
+                        "json-websocket"
+                        if drow_config["enabled"]
+                        else None
+                    ),
+                    "browserEndpoint": (
+                        websocket_url_for_request(
+                            request,
+                            drow_config["websocket_path"],
+                        )
+                        if drow_config["enabled"]
+                        else None
+                    ),
+                },
+            },
+
+            {
+                "id": "tracksView",
+                "label": tracks_config["label"],
+                "enabled": bool(
+                    tracks_config["enabled"]
+                ),
+                "renderer": tracks_config["renderer"],
+                "source": {
+                    "rosTopic": tracks_config["ros_topic"],
+                    "rosType": tracks_config["ros_type"],
+                    "transport": None,
+                    "browserEndpoint": None,
+                },
+            },
+
+            {
+                "id": "tfView",
+                "label": tf_config["label"],
+                "enabled": bool(
+                    tf_config["enabled"]
+                ),
+                "renderer": tf_config["renderer"],
+                "source": {
+                    "rosTopic": tf_config["ros_topic"],
+                    "rosType": tf_config["ros_type"],
+                    "transport": None,
+                    "browserEndpoint": None,
+                },
+            },
+        ],
+
+        "pointCloud": {
+            "defaults": {
+                "pointSize": float(
+                    CONFIG["point_cloud"]["defaults"]["point_size"]
+                ),
+                "opacity": float(
+                    CONFIG["point_cloud"]["defaults"]["opacity"]
+                ),
+                "decaySeconds": float(
+                    CONFIG["point_cloud"]["defaults"]["decay_seconds"]
+                ),
+                "colorMode": (
+                    CONFIG["point_cloud"]["defaults"]["color_mode"]
+                ),
+                "solidColor": (
+                    CONFIG["point_cloud"]["defaults"]["solid_color"]
+                ),
+                "backgroundColor": (
+                    CONFIG["point_cloud"]["defaults"]["background_color"]
+                ),
+                "gridVisible": bool(
+                    CONFIG["point_cloud"]["defaults"]["grid_visible"]
+                ),
+                "axesVisible": bool(
+                    CONFIG["point_cloud"]["defaults"]["axes_visible"]
+                ),
+                "sizeAttenuation": bool(
+                    CONFIG["point_cloud"]["defaults"]["size_attenuation"]
+                ),
+            },
+            "cameras": CONFIG["point_cloud"]["cameras"],
+        },
+
+        "laserScan": {
+            "defaults": {
+                "metersPerHalfView": int(
+                    CONFIG["laser_scan"]["defaults"][
+                        "meters_per_half_view"
+                    ]
+                ),
+                "pointSizePixels": int(
+                    CONFIG["laser_scan"]["defaults"][
+                        "point_size_pixels"
+                    ]
+                ),
+                "pointColor": (
+                    CONFIG["laser_scan"]["defaults"]["point_color"]
+                ),
+                "backgroundColor": (
+                    CONFIG["laser_scan"]["defaults"]["background_color"]
+                ),
+                "robotColor": (
+                    CONFIG["laser_scan"]["defaults"]["robot_color"]
+                ),
+                "gridVisible": bool(
+                    CONFIG["laser_scan"]["defaults"]["grid_visible"]
+                ),
+            },
+        },
+
+        "detections": {
+            "defaults": {
+                "metersPerHalfView": int(
+                    CONFIG["detections"]["defaults"][
+                        "meters_per_half_view"
+                    ]
+                ),
+                "markerRadiusPixels": int(
+                    CONFIG["detections"]["defaults"][
+                        "marker_radius_pixels"
+                    ]
+                ),
+                "markerColor": (
+                    CONFIG["detections"]["defaults"]["marker_color"]
+                ),
+                "markerOutlineColor": (
+                    CONFIG["detections"]["defaults"][
+                        "marker_outline_color"
+                    ]
+                ),
+                "labelColor": (
+                    CONFIG["detections"]["defaults"]["label_color"]
+                ),
+                "scanPointColor": (
+                    CONFIG["detections"]["defaults"]["scan_point_color"]
+                ),
+                "backgroundColor": (
+                    CONFIG["detections"]["defaults"]["background_color"]
+                ),
+                "robotColor": (
+                    CONFIG["detections"]["defaults"]["robot_color"]
+                ),
+                "gridVisible": bool(
+                    CONFIG["detections"]["defaults"]["grid_visible"]
+                ),
+                "scanOverlayVisible": bool(
+                    CONFIG["detections"]["defaults"][
+                        "scan_overlay_visible"
+                    ]
+                ),
+            },
+        },
+    }
+
+    return web.json_response(response)
+
+
+def message_age_ms(
+    timestamp: Optional[float],
+) -> Optional[int]:
+    """Return age of a monotonic timestamp in milliseconds."""
+
+    if timestamp is None:
+        return None
+
+    return int(
+        (time.monotonic() - timestamp) * 1000
+    )
+
+
+async def api_status_handler(
+    request: web.Request,
+) -> web.Response:
+    """Return runtime state for dashboard diagnostics."""
+
+    del request
+
+    response = {
+        "server": {
+            "status": "running",
+            "port": CONFIG["server"]["port"],
+        },
+
+        "ros": {
+            "node": "unitree_dashboard",
+            "running": STATE.ros_node is not None,
+        },
+
+        "cloud": {
+            "enabled": bool(
+                CONFIG["streams"]["cloud"]["enabled"]
+            ),
+            "topic": CONFIG["streams"]["cloud"]["ros_topic"],
+            "receivedFrames": STATE.cloud_received_count,
+            "dataAgeMs": message_age_ms(
+                STATE.cloud_last_received_monotonic
+            ),
+            "connectedClients": len(
+                STATE.cloud_clients
+            ),
+        },
+
+        "scan": {
+            "enabled": bool(
+                CONFIG["streams"]["scan"]["enabled"]
+            ),
+            "topic": CONFIG["streams"]["scan"]["ros_topic"],
+            "receivedFrames": STATE.scan_received_count,
+            "dataAgeMs": message_age_ms(
+                STATE.scan_last_received_monotonic
+            ),
+            "connectedClients": len(
+                STATE.scan_clients
+            ),
+        },
+
+        "detections": {
+            "enabled": bool(
+                CONFIG["streams"]["drow3"]["enabled"]
+            ),
+            "topic": CONFIG["streams"]["drow3"]["ros_topic"],
+            "receivedFrames": STATE.detection_received_count,
+            "dataAgeMs": message_age_ms(
+                STATE.detection_last_received_monotonic
+            ),
+            "connectedClients": len(
+                STATE.detection_clients
+            ),
+        },
+    }
+
+    return web.json_response(response)
+
+
+# =============================================================================
+# Static frontend
+# =============================================================================
+
+async def index_handler(
+    request: web.Request,
+) -> web.FileResponse:
+    web_directory = Path(
+        request.app["web_directory"]
+    )
+
+    return web.FileResponse(
+        web_directory / "index.html"
+    )
+
+
+# =============================================================================
+# Application lifecycle
+# =============================================================================
+
+async def application_startup(
+    application: web.Application,
+) -> None:
+    STATE.event_loop = asyncio.get_running_loop()
+
+    STATE.cloud_event = asyncio.Event()
+    STATE.scan_event = asyncio.Event()
+    STATE.detection_event = asyncio.Event()
+
+    if CONFIG["streams"]["cloud"].get("enabled", False):
+        application["cloud_broadcast_task"] = asyncio.create_task(
+            cloud_broadcast_loop(application)
+        )
+
+    if CONFIG["streams"]["scan"].get("enabled", False):
+        application["scan_broadcast_task"] = asyncio.create_task(
+            scan_broadcast_loop(application)
+        )
+
+    if CONFIG["streams"]["drow3"].get("enabled", False):
+        application["detection_broadcast_task"] = asyncio.create_task(
+            detection_broadcast_loop(application)
+        )
+
+    STATE.ros_thread = threading.Thread(
+        target=ros_thread_main,
+        daemon=True,
+        name="dashboard-ros-thread",
+    )
+
+    STATE.ros_thread.start()
+
+
+async def close_websocket_clients() -> None:
+    cloud_clients = tuple(
+        STATE.cloud_clients
+    )
+
+    scan_clients = tuple(
+        STATE.scan_clients
+    )
+
+    detection_clients = tuple(
+        STATE.detection_clients
+    )
+
+    all_clients = (
+        *cloud_clients,
+        *scan_clients,
+        *detection_clients,
+    )
+
+    await asyncio.gather(
+        *(
+            websocket.close(
+                code=1001,
+                message=b"Server shutting down",
+            )
+            for websocket in all_clients
+        ),
+        return_exceptions=True,
+    )
+
+    STATE.cloud_clients.clear()
+    STATE.scan_clients.clear()
+    STATE.detection_clients.clear()
+
+
+async def application_cleanup(
+    application: web.Application,
+) -> None:
+    await close_websocket_clients()
+
+    task_names = (
+        "cloud_broadcast_task",
+        "scan_broadcast_task",
+        "detection_broadcast_task",
+    )
+
+    for task_name in task_names:
+        task = application.get(
+            task_name
+        )
+
+        if task is None:
+            continue
+
+        task.cancel()
+
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    if rclpy.ok():
+        try:
+            rclpy.shutdown()
+        except Exception:
+            pass
+
+    if STATE.ros_thread is not None:
+        STATE.ros_thread.join(
+            timeout=3.0
+        )
+
+
+# =============================================================================
+# aiohttp application
+# =============================================================================
+
+def create_application() -> web.Application:
+    web_directory_setting = CONFIG["server"]["web_directory"]
+
+    web_directory = (
+        SCRIPT_DIRECTORY /
+        str(web_directory_setting)
+    ).resolve()
+
+    if not web_directory.is_dir():
+        raise FileNotFoundError(
+            f"Web directory does not exist: {web_directory}"
+        )
+
+    application = web.Application(
+        client_max_size=0
+    )
+
+    application["web_directory"] = str(
+        web_directory
+    )
+
+    # Main page and API routes.
+    application.router.add_get(
+        "/",
+        index_handler,
+    )
+
+    application.router.add_get(
+        "/api/config",
+        api_config_handler,
+    )
+
+    application.router.add_get(
+        "/api/status",
+        api_status_handler,
+    )
+
+    # Stream WebSocket routes.
+    if CONFIG["streams"]["cloud"].get("enabled", False):
+        application.router.add_get(
+            str(
+                CONFIG["streams"]["cloud"]["websocket_path"]
+            ),
+            cloud_websocket_handler,
+        )
+
+    if CONFIG["streams"]["scan"].get("enabled", False):
+        application.router.add_get(
+            str(
+                CONFIG["streams"]["scan"]["websocket_path"]
+            ),
+            scan_websocket_handler,
+        )
+
+    if CONFIG["streams"]["drow3"].get("enabled", False):
+        application.router.add_get(
+            str(
+                CONFIG["streams"]["drow3"]["websocket_path"]
+            ),
+            detection_websocket_handler,
+        )
+
+    # Static frontend assets.
+    application.router.add_static(
+        "/css/",
+        path=web_directory / "css",
+        show_index=False,
+    )
+
+    application.router.add_static(
+        "/js/",
+        path=web_directory / "js",
+        show_index=False,
+    )
+
+    application.on_startup.append(
+        application_startup
+    )
+
+    application.on_cleanup.append(
+        application_cleanup
+    )
+
+    return application
+
+
+def main() -> None:
+    application = create_application()
+
+    host = str(
+        CONFIG["server"]["host"]
+    )
+
+    port = int(
+        CONFIG["server"]["port"]
+    )
+
+    print(
+        f"Unified dashboard: http://{host}:{port}",
+        flush=True,
+    )
+
+    if CONFIG["streams"]["cloud"].get("enabled", False):
+        print(
+            f"Cloud WebSocket: ws://{host}:{port}"
+            f"{CONFIG['streams']['cloud']['websocket_path']}",
+            flush=True,
+        )
+
+    if CONFIG["streams"]["scan"].get("enabled", False):
+        print(
+            f"Scan WebSocket: ws://{host}:{port}"
+            f"{CONFIG['streams']['scan']['websocket_path']}",
+            flush=True,
+        )
+
+    if CONFIG["streams"]["drow3"].get("enabled", False):
+        print(
+            f"Detection WebSocket: ws://{host}:{port}"
+            f"{CONFIG['streams']['drow3']['websocket_path']}",
+            flush=True,
+        )
+
+    web.run_app(
+        application,
+        host=host,
+        port=port,
+        print=None,
+    )
+
+
+if __name__ == "__main__":
+    main()

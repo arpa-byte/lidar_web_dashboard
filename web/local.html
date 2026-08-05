@@ -1,0 +1,2058 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+
+<title>Unitree Go2 Perception Dashboard</title>
+
+<style>
+  :root {
+    --sidebar-width: 290px;
+    --topbar-height: 58px;
+
+    --bg-page: #090c10;
+    --bg-panel: #11161d;
+    --bg-panel-2: #171d25;
+    --border: #29313d;
+
+    --text-main: #e6edf3;
+    --text-muted: #8b98a7;
+
+    --green: #2ee68a;
+    --orange: #ffad42;
+    --red: #ff5c5c;
+    --blue: #54a8ff;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--bg-page);
+    color: var(--text-main);
+    font-family:
+      Inter,
+      system-ui,
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      sans-serif;
+  }
+
+  button,
+  input,
+  select {
+    font: inherit;
+  }
+
+  button {
+    color: var(--text-main);
+  }
+
+  #app {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+    grid-template-rows: var(--topbar-height) minmax(0, 1fr);
+    grid-template-areas:
+      "header header"
+      "sidebar main";
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Top bar                                                               */
+  /* ---------------------------------------------------------------------- */
+
+  #topbar {
+    grid-area: header;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    padding: 0 18px;
+    background: #0d1117;
+    border-bottom: 1px solid var(--border);
+    z-index: 30;
+  }
+
+  #menuButton {
+    display: none;
+    width: 38px;
+    height: 38px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: var(--bg-panel-2);
+    cursor: pointer;
+  }
+
+  #titleBlock {
+    flex: 0 0 auto;
+  }
+
+  #dashboardTitle {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+  }
+
+  #dashboardSubtitle {
+    margin-top: 2px;
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+
+  #statusBar {
+    min-width: 0;
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  #statusBar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .status-chip {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-height: 30px;
+    padding: 5px 10px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #68727f;
+    box-shadow: 0 0 0 2px rgba(104, 114, 127, 0.12);
+  }
+
+  .status-chip.ok .status-dot {
+    background: var(--green);
+    box-shadow: 0 0 8px rgba(46, 230, 138, 0.65);
+  }
+
+  .status-chip.warning .status-dot {
+    background: var(--orange);
+    box-shadow: 0 0 8px rgba(255, 173, 66, 0.65);
+  }
+
+  .status-chip.error .status-dot {
+    background: var(--red);
+    box-shadow: 0 0 8px rgba(255, 92, 92, 0.65);
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Sidebar                                                               */
+  /* ---------------------------------------------------------------------- */
+
+  #sidebar {
+    grid-area: sidebar;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 14px;
+    background: var(--bg-panel);
+    border-right: 1px solid var(--border);
+    z-index: 25;
+  }
+
+  .panel-section {
+    margin-bottom: 14px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--bg-panel-2);
+  }
+
+  .panel-section h2 {
+    margin: 0 0 11px;
+    color: #b7c2cf;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+
+  .view-button,
+  .action-button,
+  .camera-button {
+    width: 100%;
+    min-height: 36px;
+    margin-top: 6px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    background: #202731;
+    cursor: pointer;
+    transition:
+      background 120ms ease,
+      border-color 120ms ease;
+  }
+
+  .view-button:hover,
+  .action-button:hover,
+  .camera-button:hover {
+    background: #28313d;
+    border-color: #3d4857;
+  }
+
+  .view-button.active {
+    color: #ffffff;
+    background: #1c5d47;
+    border-color: #2f9b77;
+  }
+
+  .view-button:disabled {
+    cursor: not-allowed;
+    color: #697584;
+    background: #171c23;
+    opacity: 0.72;
+  }
+
+  .control-row {
+    margin-top: 12px;
+  }
+
+  .control-row:first-of-type {
+    margin-top: 0;
+  }
+
+  .control-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+    color: #c7d0da;
+    font-size: 12px;
+  }
+
+  .control-value {
+    color: var(--green);
+    font-family: monospace;
+    font-size: 11px;
+  }
+
+  input[type="range"] {
+    width: 100%;
+    accent-color: var(--green);
+  }
+
+  input[type="color"] {
+    width: 48px;
+    height: 28px;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  select {
+    width: 100%;
+    height: 34px;
+    padding: 0 8px;
+    color: var(--text-main);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: #202731;
+  }
+
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 31px;
+    color: #c7d0da;
+    font-size: 12px;
+  }
+
+  .checkbox-row input {
+    width: 17px;
+    height: 17px;
+    accent-color: var(--green);
+  }
+
+  .button-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 7px;
+  }
+
+  .button-grid .camera-button {
+    margin: 0;
+  }
+
+  .note {
+    margin-top: 9px;
+    color: var(--text-muted);
+    font-size: 10px;
+    line-height: 1.45;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Main area                                                             */
+  /* ---------------------------------------------------------------------- */
+
+  #main {
+    grid-area: main;
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: #000;
+  }
+
+  .view {
+    position: absolute;
+    inset: 0;
+    display: none;
+  }
+
+  .view.active {
+    display: block;
+  }
+
+  #cloudView {
+    background: #000;
+  }
+
+  #scanView {
+    overflow: hidden;
+    background: #05080c;
+  }
+
+  #scanCanvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: #05080c;
+  }
+
+  #scanMetrics {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 15;
+    min-width: 225px;
+    padding: 10px 12px;
+    color: #d7e1eb;
+    border: 1px solid rgba(96, 111, 128, 0.42);
+    border-radius: 8px;
+    background: rgba(8, 12, 17, 0.78);
+    backdrop-filter: blur(7px);
+    pointer-events: none;
+    font-family: monospace;
+    font-size: 11px;
+    line-height: 1.65;
+  }
+
+  #scanHelp {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    z-index: 15;
+    padding: 8px 10px;
+    color: #84909f;
+    border: 1px solid rgba(96, 111, 128, 0.35);
+    border-radius: 7px;
+    background: rgba(8, 12, 17, 0.72);
+    pointer-events: none;
+    font-size: 10px;
+  }
+
+  #rendererContainer {
+    position: absolute;
+    inset: 0;
+  }
+
+  #rendererContainer canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  #metrics {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 15;
+    min-width: 205px;
+    padding: 10px 12px;
+    color: #d7e1eb;
+    border: 1px solid rgba(96, 111, 128, 0.42);
+    border-radius: 8px;
+    background: rgba(8, 12, 17, 0.78);
+    backdrop-filter: blur(7px);
+    pointer-events: none;
+    font-family: monospace;
+    font-size: 11px;
+    line-height: 1.65;
+  }
+
+  .metric-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 18px;
+  }
+
+  .metric-row span:first-child {
+    color: #8e9aaa;
+  }
+
+  .metric-row span:last-child {
+    color: var(--green);
+  }
+
+  #viewHelp {
+    position: absolute;
+    right: 12px;
+    bottom: 12px;
+    z-index: 15;
+    padding: 8px 10px;
+    color: #84909f;
+    border: 1px solid rgba(96, 111, 128, 0.35);
+    border-radius: 7px;
+    background: rgba(8, 12, 17, 0.72);
+    pointer-events: none;
+    font-size: 10px;
+  }
+
+  .placeholder-view {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 30px;
+    background:
+      radial-gradient(circle at center, #171d25 0%, #090c10 65%);
+  }
+
+  .placeholder-view.active {
+    display: flex;
+  }
+
+  .placeholder-card {
+    max-width: 480px;
+    padding: 28px;
+    text-align: center;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: rgba(17, 22, 29, 0.94);
+  }
+
+  .placeholder-card h2 {
+    margin: 0 0 10px;
+    font-size: 18px;
+  }
+
+  .placeholder-card p {
+    margin: 0;
+    color: var(--text-muted);
+    line-height: 1.6;
+  }
+
+  #sidebarBackdrop {
+    display: none;
+  }
+
+  /* ---------------------------------------------------------------------- */
+  /* Mobile                                                                */
+  /* ---------------------------------------------------------------------- */
+
+  @media (max-width: 820px) {
+    :root {
+      --topbar-height: 64px;
+    }
+
+    #app {
+      grid-template-columns: 1fr;
+      grid-template-areas:
+        "header"
+        "main";
+    }
+
+    #topbar {
+      gap: 10px;
+      padding: 0 10px;
+    }
+
+    #menuButton {
+      display: block;
+      flex: 0 0 auto;
+    }
+
+    #dashboardSubtitle {
+      display: none;
+    }
+
+    #dashboardTitle {
+      font-size: 13px;
+    }
+
+    #statusBar {
+      gap: 6px;
+    }
+
+    .status-chip {
+      padding: 5px 8px;
+    }
+
+    .status-chip .status-label {
+      display: none;
+    }
+
+    #sidebar {
+      position: fixed;
+      top: var(--topbar-height);
+      bottom: 0;
+      left: 0;
+      width: min(86vw, 320px);
+      transform: translateX(-105%);
+      transition: transform 180ms ease;
+      box-shadow: 12px 0 30px rgba(0, 0, 0, 0.4);
+    }
+
+    #sidebar.open {
+      transform: translateX(0);
+    }
+
+    #sidebarBackdrop {
+      position: fixed;
+      z-index: 20;
+      top: var(--topbar-height);
+      right: 0;
+      bottom: 0;
+      left: 0;
+      display: none;
+      background: rgba(0, 0, 0, 0.48);
+    }
+
+    #sidebarBackdrop.visible {
+      display: block;
+    }
+
+    #metrics {
+      top: 8px;
+      left: 8px;
+      min-width: 178px;
+      padding: 8px 10px;
+      font-size: 10px;
+    }
+
+    #viewHelp {
+      display: none;
+    }
+  }
+</style>
+</head>
+
+<body>
+<div id="app">
+
+  <header id="topbar">
+    <button id="menuButton" type="button" aria-label="Open controls">☰</button>
+
+    <div id="titleBlock">
+      <h1 id="dashboardTitle">Unitree Go2 Perception Dashboard</h1>
+      <div id="dashboardSubtitle">Development viewer · Livox MID360</div>
+    </div>
+
+    <div id="statusBar">
+      <div id="bridgeChip" class="status-chip warning">
+        <span class="status-dot"></span>
+        <span class="status-label">Bridge</span>
+        <span id="bridgeStatusText">Connecting</span>
+      </div>
+
+      <div id="streamChip" class="status-chip warning">
+        <span class="status-dot"></span>
+        <span class="status-label">LiDAR</span>
+        <span id="streamStatusText">Waiting</span>
+      </div>
+
+      <div class="status-chip">
+        <span class="status-label">Host</span>
+        <span id="hostText">—</span>
+      </div>
+    </div>
+  </header>
+
+  <aside id="sidebar">
+
+    <section class="panel-section">
+      <h2>Views</h2>
+
+      <button class="view-button active" data-view="cloudView">
+        Livox 3D Cloud
+      </button>
+
+      <button class="view-button" data-view="scanView">
+        Horizontal LaserScan
+      </button>
+
+      <button class="view-button" data-view="drowView" disabled>
+        DROW3 Detections
+      </button>
+
+      <button class="view-button" data-view="tracksView" disabled>
+        Person Tracks
+      </button>
+
+      <button class="view-button" data-view="tfView" disabled>
+        TF Frames
+      </button>
+    </section>
+
+    <section class="panel-section">
+      <h2>Point cloud</h2>
+
+      <div class="control-row">
+        <label class="control-label" for="pointSize">
+          <span>Point size</span>
+          <span id="pointSizeValue" class="control-value">0.025</span>
+        </label>
+
+        <input
+          id="pointSize"
+          type="range"
+          min="0.005"
+          max="0.100"
+          step="0.005"
+          value="0.025"
+        >
+      </div>
+
+      <div class="control-row">
+        <label class="control-label" for="opacity">
+          <span>Opacity / alpha</span>
+          <span id="opacityValue" class="control-value">1.00</span>
+        </label>
+
+        <input
+          id="opacity"
+          type="range"
+          min="0.05"
+          max="1"
+          step="0.05"
+          value="1"
+        >
+      </div>
+
+      <div class="control-row">
+        <label class="control-label" for="decayTime">
+          <span>Decay time</span>
+          <span id="decayValue" class="control-value">0.0 s</span>
+        </label>
+
+        <input
+          id="decayTime"
+          type="range"
+          min="0"
+          max="2"
+          step="0.1"
+          value="0"
+        >
+
+        <div class="note">
+          Browser-side history. Larger values increase GPU and memory use.
+        </div>
+      </div>
+
+      <div class="control-row">
+        <label class="control-label" for="colorMode">
+          <span>Colour mode</span>
+        </label>
+
+        <select id="colorMode">
+          <option value="solid">Solid colour</option>
+          <option value="height">Height</option>
+          <option value="distance">Distance</option>
+          <option value="intensity" disabled>
+            Intensity — bridge support required
+          </option>
+        </select>
+      </div>
+
+      <div id="solidColorRow" class="control-row">
+        <label class="control-label" for="solidColor">
+          <span>Solid colour</span>
+          <input id="solidColor" type="color" value="#00ff88">
+        </label>
+      </div>
+
+      <div class="checkbox-row">
+        <label for="sizeAttenuation">Perspective point sizing</label>
+        <input id="sizeAttenuation" type="checkbox" checked>
+      </div>
+    </section>
+
+    <section class="panel-section">
+      <h2>Scene</h2>
+
+      <div class="checkbox-row">
+        <label for="gridVisible">Grid</label>
+        <input id="gridVisible" type="checkbox" checked>
+      </div>
+
+      <div class="checkbox-row">
+        <label for="axesVisible">Axes</label>
+        <input id="axesVisible" type="checkbox" checked>
+      </div>
+
+      <div class="control-row">
+        <label class="control-label" for="backgroundColor">
+          <span>Background</span>
+          <input id="backgroundColor" type="color" value="#000000">
+        </label>
+      </div>
+    </section>
+
+    <section class="panel-section">
+      <h2>Camera</h2>
+
+      <div class="button-grid">
+        <button id="camera3D" class="camera-button" type="button">3D</button>
+        <button id="cameraTop" class="camera-button" type="button">Top</button>
+        <button id="cameraFront" class="camera-button" type="button">Front</button>
+        <button id="cameraSide" class="camera-button" type="button">Side</button>
+      </div>
+
+      <button id="resetCamera" class="action-button" type="button">
+        Reset camera
+      </button>
+
+      <button id="fullscreenButton" class="action-button" type="button">
+        Full screen
+      </button>
+    </section>
+
+    <section class="panel-section">
+      <h2>Stream information</h2>
+
+      <div class="note">
+        WebSocket:
+        <span id="websocketUrl">—</span>
+      </div>
+
+      <div class="note">
+        The current bridge sends XYZ float32 data only. Reflectivity or
+        intensity colouring will require a future bridge-message update.
+      </div>
+    </section>
+
+  </aside>
+
+  <div id="sidebarBackdrop"></div>
+
+  <main id="main">
+
+    <section id="cloudView" class="view active">
+      <div id="rendererContainer"></div>
+
+      <div id="metrics">
+        <div class="metric-row">
+          <span>Points</span>
+          <span id="points">0</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Cloud FPS</span>
+          <span id="networkFps">0.0</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Render FPS</span>
+          <span id="renderFps">0.0</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Data age</span>
+          <span id="dataAge">—</span>
+        </div>
+
+        <div class="metric-row">
+          <span>History frames</span>
+          <span id="historyCount">0</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Colour</span>
+          <span id="colorModeMetric">Solid</span>
+        </div>
+      </div>
+
+      <div id="viewHelp">
+        Drag: rotate · Wheel: zoom · Right drag: pan
+      </div>
+    </section>
+
+    <section id="scanView" class="view">
+      <canvas id="scanCanvas"></canvas>
+
+      <div id="scanMetrics">
+        <div class="metric-row">
+          <span>Status</span>
+          <span id="scanStatus">Connecting</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Topic</span>
+          <span id="scanTopic">/lidar/human_scan</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Frame</span>
+          <span id="scanFrame">—</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Beams</span>
+          <span id="scanBeamCount">0</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Valid points</span>
+          <span id="scanPointCount">0</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Scan FPS</span>
+          <span id="scanFps">0.0</span>
+        </div>
+
+        <div class="metric-row">
+          <span>Data age</span>
+          <span id="scanDataAge">—</span>
+        </div>
+      </div>
+
+      <div id="scanHelp">
+        Top-down scan · Robot forward is upward
+      </div>
+    </section>
+
+    <section id="drowView" class="view placeholder-view">
+      <div class="placeholder-card">
+        <h2>DROW3 detections</h2>
+        <p>
+          This view will display one-frame person detections after the DROW3
+          output topic and message format are available.
+        </p>
+      </div>
+    </section>
+
+    <section id="tracksView" class="view placeholder-view">
+      <div class="placeholder-card">
+        <h2>Person tracks</h2>
+        <p>
+          Persistent track IDs, velocity, history, confidence and owner state
+          will be added after the tracking pipeline is running.
+        </p>
+      </div>
+    </section>
+
+    <section id="tfView" class="view placeholder-view">
+      <div class="placeholder-card">
+        <h2>TF frames</h2>
+        <p>
+          Selected robot, sensor and detected-person transforms will be shown
+          here later.
+        </p>
+      </div>
+    </section>
+
+  </main>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+<script>
+"use strict";
+
+// -----------------------------------------------------------------------------
+// Connection configuration
+// -----------------------------------------------------------------------------
+
+const JETSON_IP = window.location.hostname;
+const WS_PORT = 8765;
+const WS_URL = `ws://${JETSON_IP}:${WS_PORT}`;
+const SCAN_WS_PORT = 8766;
+const SCAN_WS_URL =
+  `ws://${JETSON_IP}:${SCAN_WS_PORT}`;
+
+const DATA_STALE_MS = 2000;
+const RECONNECT_DELAY_MS = 2000;
+
+// Decay history is deliberately capped for browser stability.
+const MAX_HISTORY_FRAMES = 25;
+
+// -----------------------------------------------------------------------------
+// DOM references
+// -----------------------------------------------------------------------------
+
+const rendererContainer = document.getElementById("rendererContainer");
+
+const bridgeChip = document.getElementById("bridgeChip");
+const streamChip = document.getElementById("streamChip");
+const bridgeStatusText = document.getElementById("bridgeStatusText");
+const streamStatusText = document.getElementById("streamStatusText");
+
+const pointsDiv = document.getElementById("points");
+const networkFpsDiv = document.getElementById("networkFps");
+const renderFpsDiv = document.getElementById("renderFps");
+const dataAgeDiv = document.getElementById("dataAge");
+const historyCountDiv = document.getElementById("historyCount");
+const colorModeMetric = document.getElementById("colorModeMetric");
+
+const pointSizeInput = document.getElementById("pointSize");
+const pointSizeValue = document.getElementById("pointSizeValue");
+
+const opacityInput = document.getElementById("opacity");
+const opacityValue = document.getElementById("opacityValue");
+
+const decayInput = document.getElementById("decayTime");
+const decayValue = document.getElementById("decayValue");
+
+const colorModeInput = document.getElementById("colorMode");
+const solidColorInput = document.getElementById("solidColor");
+const solidColorRow = document.getElementById("solidColorRow");
+
+const sizeAttenuationInput = document.getElementById("sizeAttenuation");
+const gridVisibleInput = document.getElementById("gridVisible");
+const axesVisibleInput = document.getElementById("axesVisible");
+const backgroundColorInput = document.getElementById("backgroundColor");
+
+const menuButton = document.getElementById("menuButton");
+const sidebar = document.getElementById("sidebar");
+const sidebarBackdrop = document.getElementById("sidebarBackdrop");
+const scanCanvas =
+  document.getElementById("scanCanvas");
+
+const scanContext =
+  scanCanvas.getContext("2d");
+
+const scanStatusDiv =
+  document.getElementById("scanStatus");
+
+const scanTopicDiv =
+  document.getElementById("scanTopic");
+
+const scanFrameDiv =
+  document.getElementById("scanFrame");
+
+const scanBeamCountDiv =
+  document.getElementById("scanBeamCount");
+
+const scanPointCountDiv =
+  document.getElementById("scanPointCount");
+
+const scanFpsDiv =
+  document.getElementById("scanFps");
+
+const scanDataAgeDiv =
+  document.getElementById("scanDataAge");
+
+// -----------------------------------------------------------------------------
+// Viewer settings
+// -----------------------------------------------------------------------------
+
+const viewerSettings = {
+  pointSize: Number(pointSizeInput.value),
+  opacity: Number(opacityInput.value),
+  decaySeconds: Number(decayInput.value),
+  colorMode: colorModeInput.value,
+  solidColor: solidColorInput.value,
+  sizeAttenuation: sizeAttenuationInput.checked
+};
+
+// -----------------------------------------------------------------------------
+// Three.js scene
+// -----------------------------------------------------------------------------
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(backgroundColorInput.value);
+
+const camera = new THREE.PerspectiveCamera(
+  60,
+  1,
+  0.01,
+  1000
+);
+
+const renderer = new THREE.WebGLRenderer({
+  antialias: false,
+  powerPreference: "high-performance"
+});
+
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+rendererContainer.appendChild(renderer.domElement);
+
+const controls = new THREE.OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.screenSpacePanning = true;
+
+const grid = new THREE.GridHelper(20, 20);
+grid.visible = gridVisibleInput.checked;
+scene.add(grid);
+
+const axes = new THREE.AxesHelper(2);
+axes.visible = axesVisibleInput.checked;
+scene.add(axes);
+
+const cloudGeometry = new THREE.BufferGeometry();
+
+const cloudMaterial = new THREE.PointsMaterial({
+  size: viewerSettings.pointSize,
+  color: viewerSettings.solidColor,
+  opacity: viewerSettings.opacity,
+  transparent: viewerSettings.opacity < 1,
+  depthWrite: viewerSettings.opacity >= 1,
+  sizeAttenuation: viewerSettings.sizeAttenuation,
+  vertexColors: false
+});
+
+const pointCloud = new THREE.Points(cloudGeometry, cloudMaterial);
+pointCloud.frustumCulled = false;
+scene.add(pointCloud);
+
+const historyGroup = new THREE.Group();
+scene.add(historyGroup);
+
+const historyFrames = [];
+
+// -----------------------------------------------------------------------------
+// Camera helpers
+// -----------------------------------------------------------------------------
+
+function setCamera(position, target = [0, 0, 0]) {
+  camera.position.set(position[0], position[1], position[2]);
+  controls.target.set(target[0], target[1], target[2]);
+  camera.lookAt(controls.target);
+  controls.update();
+}
+
+function setDefaultCamera() {
+  setCamera([5, 5, 5]);
+}
+
+setDefaultCamera();
+
+// -----------------------------------------------------------------------------
+// Resize handling
+// -----------------------------------------------------------------------------
+
+function resizeRenderer() {
+  const width = Math.max(rendererContainer.clientWidth, 1);
+  const height = Math.max(rendererContainer.clientHeight, 1);
+
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+
+  renderer.setSize(width, height, false);
+}
+
+window.addEventListener("resize", () => {
+  resizeRenderer();
+  resizeScanCanvas();
+});
+
+resizeRenderer();
+resizeScanCanvas();
+
+// -----------------------------------------------------------------------------
+// Colour generation
+// -----------------------------------------------------------------------------
+
+function gradientColor(value) {
+  const t = Math.max(0, Math.min(1, value));
+
+  let r;
+  let g;
+  let b;
+
+  if (t < 0.25) {
+    const p = t / 0.25;
+    r = 0;
+    g = p;
+    b = 1;
+  } else if (t < 0.5) {
+    const p = (t - 0.25) / 0.25;
+    r = 0;
+    g = 1;
+    b = 1 - p;
+  } else if (t < 0.75) {
+    const p = (t - 0.5) / 0.25;
+    r = p;
+    g = 1;
+    b = 0;
+  } else {
+    const p = (t - 0.75) / 0.25;
+    r = 1;
+    g = 1 - p;
+    b = 0;
+  }
+
+  return [r, g, b];
+}
+
+function calculateValueRange(floatArray, mode) {
+  let minimum = Infinity;
+  let maximum = -Infinity;
+
+  for (let index = 0; index < floatArray.length; index += 3) {
+    const x = floatArray[index];
+    const y = floatArray[index + 1];
+    const z = floatArray[index + 2];
+
+    const value =
+      mode === "height"
+        ? y
+        : Math.sqrt((x * x) + (y * y) + (z * z));
+
+    if (value < minimum) minimum = value;
+    if (value > maximum) maximum = value;
+  }
+
+  if (!Number.isFinite(minimum) || !Number.isFinite(maximum)) {
+    return [0, 1];
+  }
+
+  if (Math.abs(maximum - minimum) < 1e-6) {
+    maximum = minimum + 1;
+  }
+
+  return [minimum, maximum];
+}
+
+function createColorArray(floatArray, mode) {
+  const colors = new Float32Array(floatArray.length);
+  const [minimum, maximum] = calculateValueRange(floatArray, mode);
+  const span = maximum - minimum;
+
+  for (let index = 0; index < floatArray.length; index += 3) {
+    const x = floatArray[index];
+    const y = floatArray[index + 1];
+    const z = floatArray[index + 2];
+
+    const value =
+      mode === "height"
+        ? y
+        : Math.sqrt((x * x) + (y * y) + (z * z));
+
+    const normalized = (value - minimum) / span;
+    const [r, g, b] = gradientColor(normalized);
+
+    colors[index] = r;
+    colors[index + 1] = g;
+    colors[index + 2] = b;
+  }
+
+  return colors;
+}
+
+// -----------------------------------------------------------------------------
+// Geometry and material updates
+// -----------------------------------------------------------------------------
+
+function updatePointCloud(floatArray) {
+  const requiredLength = floatArray.length;
+  let positionAttribute = cloudGeometry.getAttribute("position");
+
+  if (
+    !positionAttribute ||
+    positionAttribute.array.length !== requiredLength
+  ) {
+    positionAttribute = new THREE.BufferAttribute(floatArray, 3);
+    positionAttribute.setUsage(THREE.DynamicDrawUsage);
+    cloudGeometry.setAttribute("position", positionAttribute);
+  } else {
+    positionAttribute.array.set(floatArray);
+    positionAttribute.needsUpdate = true;
+  }
+
+  if (
+    viewerSettings.colorMode === "height" ||
+    viewerSettings.colorMode === "distance"
+  ) {
+    const colorArray = createColorArray(
+      floatArray,
+      viewerSettings.colorMode
+    );
+
+    let colorAttribute = cloudGeometry.getAttribute("color");
+
+    if (
+      !colorAttribute ||
+      colorAttribute.array.length !== colorArray.length
+    ) {
+      colorAttribute = new THREE.BufferAttribute(colorArray, 3);
+      colorAttribute.setUsage(THREE.DynamicDrawUsage);
+      cloudGeometry.setAttribute("color", colorAttribute);
+    } else {
+      colorAttribute.array.set(colorArray);
+      colorAttribute.needsUpdate = true;
+    }
+
+    cloudMaterial.vertexColors = true;
+  } else {
+    cloudMaterial.vertexColors = false;
+    cloudMaterial.color.set(viewerSettings.solidColor);
+  }
+
+  cloudGeometry.setDrawRange(0, requiredLength / 3);
+  cloudMaterial.needsUpdate = true;
+
+  pointsDiv.textContent = String(requiredLength / 3);
+
+  if (viewerSettings.decaySeconds > 0) {
+    addHistoryFrame(floatArray);
+  }
+}
+
+function createHistoryMaterial(opacity) {
+  const material = new THREE.PointsMaterial({
+    size: viewerSettings.pointSize,
+    color: viewerSettings.solidColor,
+    opacity,
+    transparent: true,
+    depthWrite: false,
+    sizeAttenuation: viewerSettings.sizeAttenuation,
+    vertexColors:
+      viewerSettings.colorMode === "height" ||
+      viewerSettings.colorMode === "distance"
+  });
+
+  return material;
+}
+
+function addHistoryFrame(floatArray) {
+  const positions = new Float32Array(floatArray);
+  const geometry = new THREE.BufferGeometry();
+
+  geometry.setAttribute(
+    "position",
+    new THREE.BufferAttribute(positions, 3)
+  );
+
+  if (
+    viewerSettings.colorMode === "height" ||
+    viewerSettings.colorMode === "distance"
+  ) {
+    const colors = createColorArray(
+      positions,
+      viewerSettings.colorMode
+    );
+
+    geometry.setAttribute(
+      "color",
+      new THREE.BufferAttribute(colors, 3)
+    );
+  }
+
+  const material = createHistoryMaterial(viewerSettings.opacity);
+  const points = new THREE.Points(geometry, material);
+
+  points.frustumCulled = false;
+  historyGroup.add(points);
+
+  historyFrames.push({
+    object: points,
+    createdAt: performance.now()
+  });
+
+  while (historyFrames.length > MAX_HISTORY_FRAMES) {
+    removeOldestHistoryFrame();
+  }
+}
+
+function removeOldestHistoryFrame() {
+  const frame = historyFrames.shift();
+
+  if (!frame) {
+    return;
+  }
+
+  historyGroup.remove(frame.object);
+  frame.object.geometry.dispose();
+  frame.object.material.dispose();
+}
+
+function clearHistory() {
+  while (historyFrames.length > 0) {
+    removeOldestHistoryFrame();
+  }
+
+  historyCountDiv.textContent = "0";
+}
+
+function updateHistory(now) {
+  if (viewerSettings.decaySeconds <= 0) {
+    if (historyFrames.length > 0) {
+      clearHistory();
+    }
+
+    return;
+  }
+
+  const lifetimeMs = viewerSettings.decaySeconds * 1000;
+
+  for (let index = historyFrames.length - 1; index >= 0; index--) {
+    const frame = historyFrames[index];
+    const age = now - frame.createdAt;
+
+    if (age >= lifetimeMs) {
+      historyGroup.remove(frame.object);
+      frame.object.geometry.dispose();
+      frame.object.material.dispose();
+      historyFrames.splice(index, 1);
+      continue;
+    }
+
+    const remainingFraction = 1 - (age / lifetimeMs);
+
+    frame.object.material.opacity =
+      viewerSettings.opacity * remainingFraction;
+
+    frame.object.material.size = viewerSettings.pointSize;
+    frame.object.material.sizeAttenuation =
+      viewerSettings.sizeAttenuation;
+  }
+
+  historyCountDiv.textContent = String(historyFrames.length);
+}
+
+function updateMaterialSettings() {
+  cloudMaterial.size = viewerSettings.pointSize;
+  cloudMaterial.opacity = viewerSettings.opacity;
+  cloudMaterial.transparent = viewerSettings.opacity < 1;
+  cloudMaterial.depthWrite = viewerSettings.opacity >= 1;
+  cloudMaterial.sizeAttenuation = viewerSettings.sizeAttenuation;
+
+  if (viewerSettings.colorMode === "solid") {
+    cloudMaterial.vertexColors = false;
+    cloudMaterial.color.set(viewerSettings.solidColor);
+  }
+
+  cloudMaterial.needsUpdate = true;
+
+  for (const frame of historyFrames) {
+    frame.object.material.size = viewerSettings.pointSize;
+    frame.object.material.sizeAttenuation =
+      viewerSettings.sizeAttenuation;
+
+    if (viewerSettings.colorMode === "solid") {
+      frame.object.material.vertexColors = false;
+      frame.object.material.color.set(viewerSettings.solidColor);
+    }
+
+    frame.object.material.needsUpdate = true;
+  }
+}
+
+// -----------------------------------------------------------------------------
+// WebSocket handling
+// -----------------------------------------------------------------------------
+
+let socket = null;
+let reconnectTimer = null;
+let pendingFrame = null;
+
+let lastCloudMessageTime = 0;
+
+let cloudFrameCounter = 0;
+let renderFrameCounter = 0;
+
+let lastCloudFpsTime = performance.now();
+let lastRenderFpsTime = performance.now();
+let scanSocket = null;
+let scanReconnectTimer = null;
+
+let latestScanMessage = null;
+let lastScanMessageTime = 0;
+
+let scanFrameCounter = 0;
+let lastScanFpsTime = performance.now();
+
+let scanMetersPerHalfView = 10;
+
+function setChipState(chip, state) {
+  chip.classList.remove("ok", "warning", "error");
+  chip.classList.add(state);
+}
+
+function connect() {
+  if (
+    socket &&
+    (
+      socket.readyState === WebSocket.OPEN ||
+      socket.readyState === WebSocket.CONNECTING
+    )
+  ) {
+    return;
+  }
+
+  clearTimeout(reconnectTimer);
+
+  setChipState(bridgeChip, "warning");
+  bridgeStatusText.textContent = "Connecting";
+
+  socket = new WebSocket(WS_URL);
+  socket.binaryType = "arraybuffer";
+
+  socket.onopen = () => {
+    setChipState(bridgeChip, "ok");
+    bridgeStatusText.textContent = "Connected";
+  };
+
+  socket.onmessage = event => {
+    pendingFrame = event.data;
+    lastCloudMessageTime = performance.now();
+    cloudFrameCounter++;
+  };
+
+  socket.onerror = () => {
+    setChipState(bridgeChip, "error");
+    bridgeStatusText.textContent = "Error";
+  };
+
+  socket.onclose = () => {
+    setChipState(bridgeChip, "error");
+    bridgeStatusText.textContent = "Offline";
+
+    setChipState(streamChip, "warning");
+    streamStatusText.textContent = "Waiting";
+
+    socket = null;
+
+    reconnectTimer = setTimeout(
+      connect,
+      RECONNECT_DELAY_MS
+    );
+  };
+}
+
+connect();
+function connectScan() {
+  if (
+    scanSocket &&
+    (
+      scanSocket.readyState === WebSocket.OPEN ||
+      scanSocket.readyState === WebSocket.CONNECTING
+    )
+  ) {
+    return;
+  }
+
+  clearTimeout(scanReconnectTimer);
+
+  scanStatusDiv.textContent = "Connecting";
+  scanStatusDiv.style.color = "#ffad42";
+
+  scanSocket = new WebSocket(SCAN_WS_URL);
+
+  scanSocket.onopen = () => {
+    scanStatusDiv.textContent = "Connected";
+    scanStatusDiv.style.color = "#2ee68a";
+  };
+
+  scanSocket.onmessage = event => {
+    try {
+      latestScanMessage = JSON.parse(event.data);
+
+      lastScanMessageTime = performance.now();
+      scanFrameCounter++;
+
+      scanTopicDiv.textContent =
+        latestScanMessage.topic ?? "—";
+
+      scanFrameDiv.textContent =
+        latestScanMessage.frame_id || "—";
+
+      scanBeamCountDiv.textContent =
+        String(latestScanMessage.beam_count ?? 0);
+
+      scanPointCountDiv.textContent =
+        String(
+          latestScanMessage.valid_point_count ?? 0
+        );
+    } catch (error) {
+      console.error(
+        "Invalid LaserScan message:",
+        error
+      );
+    }
+  };
+
+  scanSocket.onerror = () => {
+    scanStatusDiv.textContent = "WebSocket error";
+    scanStatusDiv.style.color = "#ff5c5c";
+  };
+
+  scanSocket.onclose = () => {
+    scanStatusDiv.textContent =
+      "Disconnected";
+
+    scanStatusDiv.style.color = "#ff5c5c";
+
+    scanSocket = null;
+
+    scanReconnectTimer = setTimeout(
+      connectScan,
+      RECONNECT_DELAY_MS
+    );
+  };
+}
+
+connectScan();
+
+// -----------------------------------------------------------------------------
+// Stream status
+// -----------------------------------------------------------------------------
+
+// -----------------------------------------------------------------------------
+// LaserScan rendering
+// -----------------------------------------------------------------------------
+
+function resizeScanCanvas() {
+  const rect = scanCanvas.getBoundingClientRect();
+
+  const pixelRatio = Math.min(
+    window.devicePixelRatio,
+    1.5
+  );
+
+  scanCanvas.width = Math.max(
+    1,
+    Math.floor(rect.width * pixelRatio)
+  );
+
+  scanCanvas.height = Math.max(
+    1,
+    Math.floor(rect.height * pixelRatio)
+  );
+
+  scanContext.setTransform(
+    pixelRatio,
+    0,
+    0,
+    pixelRatio,
+    0,
+    0
+  );
+}
+
+function drawScanGrid(
+  context,
+  width,
+  height,
+  pixelsPerMeter
+) {
+  const centerX = width / 2;
+  const centerY = height / 2;
+
+  context.save();
+
+  context.strokeStyle = "rgba(110, 130, 150, 0.20)";
+  context.lineWidth = 1;
+
+  const maximumRadiusMeters =
+    Math.ceil(scanMetersPerHalfView);
+
+  for (
+    let radiusMeters = 1;
+    radiusMeters <= maximumRadiusMeters;
+    radiusMeters++
+  ) {
+    context.beginPath();
+
+    context.arc(
+      centerX,
+      centerY,
+      radiusMeters * pixelsPerMeter,
+      0,
+      Math.PI * 2
+    );
+
+    context.stroke();
+  }
+
+  context.strokeStyle = "rgba(150, 165, 180, 0.30)";
+
+  context.beginPath();
+  context.moveTo(0, centerY);
+  context.lineTo(width, centerY);
+  context.stroke();
+
+  context.beginPath();
+  context.moveTo(centerX, 0);
+  context.lineTo(centerX, height);
+  context.stroke();
+
+  context.restore();
+}
+
+function drawRobotMarker(
+  context,
+  centerX,
+  centerY
+) {
+  context.save();
+
+  context.fillStyle = "#54a8ff";
+  context.strokeStyle = "#ffffff";
+  context.lineWidth = 1.5;
+
+  context.beginPath();
+
+  context.moveTo(centerX, centerY - 12);
+  context.lineTo(centerX - 8, centerY + 9);
+  context.lineTo(centerX + 8, centerY + 9);
+  context.closePath();
+
+  context.fill();
+  context.stroke();
+
+  context.restore();
+}
+
+function drawLaserScan() {
+  const width = scanCanvas.clientWidth;
+  const height = scanCanvas.clientHeight;
+
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+
+  scanContext.clearRect(0, 0, width, height);
+
+  scanContext.fillStyle = "#05080c";
+  scanContext.fillRect(0, 0, width, height);
+
+  const centerX = width / 2;
+  const centerY = height / 2;
+
+  const pixelsPerMeter =
+    Math.min(width, height) /
+    (scanMetersPerHalfView * 2);
+
+  drawScanGrid(
+    scanContext,
+    width,
+    height,
+    pixelsPerMeter
+  );
+
+  drawRobotMarker(
+    scanContext,
+    centerX,
+    centerY
+  );
+
+  if (
+    !latestScanMessage ||
+    !Array.isArray(latestScanMessage.points)
+  ) {
+    return;
+  }
+
+  scanContext.save();
+
+  scanContext.fillStyle = "#2ee68a";
+
+  for (const point of latestScanMessage.points) {
+    const x = Number(point[0]);
+    const y = Number(point[1]);
+
+    /*
+     * ROS LaserScan coordinates:
+     *   x = forward
+     *   y = left
+     *
+     * Canvas coordinates:
+     *   right = positive screen x
+     *   down  = positive screen y
+     *
+     * Therefore:
+     *   ROS left becomes screen left
+     *   ROS forward becomes screen up
+     */
+    const screenX =
+      centerX - (y * pixelsPerMeter);
+
+    const screenY =
+      centerY - (x * pixelsPerMeter);
+
+    scanContext.fillRect(
+      screenX - 1.5,
+      screenY - 1.5,
+      3,
+      3
+    );
+  }
+
+  scanContext.restore();
+}
+
+function updateScanStatus() {
+  const now = performance.now();
+
+  if (
+    !scanSocket ||
+    scanSocket.readyState !== WebSocket.OPEN
+  ) {
+    scanStatusDiv.textContent =
+      "Bridge offline";
+
+    scanStatusDiv.style.color = "#ff5c5c";
+    scanDataAgeDiv.textContent = "—";
+    return;
+  }
+
+  if (lastScanMessageTime === 0) {
+    scanStatusDiv.textContent =
+      "Waiting for scan";
+
+    scanStatusDiv.style.color = "#ffad42";
+    scanDataAgeDiv.textContent = "—";
+    return;
+  }
+
+  const ageMs = now - lastScanMessageTime;
+
+  scanDataAgeDiv.textContent =
+    `${Math.round(ageMs)} ms`;
+
+  if (ageMs > DATA_STALE_MS) {
+    scanStatusDiv.textContent =
+      "Scan stale";
+
+    scanStatusDiv.style.color = "#ffad42";
+  } else {
+    scanStatusDiv.textContent =
+      "Streaming";
+
+    scanStatusDiv.style.color = "#2ee68a";
+  }
+
+  if (now - lastScanFpsTime >= 1000) {
+    const elapsedSeconds =
+      (now - lastScanFpsTime) / 1000;
+
+    scanFpsDiv.textContent =
+      (
+        scanFrameCounter /
+        elapsedSeconds
+      ).toFixed(1);
+
+    scanFrameCounter = 0;
+    lastScanFpsTime = now;
+  }
+}
+
+setInterval(updateScanStatus, 250);
+
+function updateStreamStatus() {
+  const now = performance.now();
+
+  if (!socket || socket.readyState !== WebSocket.OPEN) {
+    setChipState(streamChip, "error");
+    streamStatusText.textContent = "Bridge offline";
+    dataAgeDiv.textContent = "—";
+    return;
+  }
+
+  if (lastCloudMessageTime === 0) {
+    setChipState(streamChip, "warning");
+    streamStatusText.textContent = "No LiDAR data";
+    dataAgeDiv.textContent = "—";
+    return;
+  }
+
+  const ageMs = now - lastCloudMessageTime;
+  dataAgeDiv.textContent = `${Math.round(ageMs)} ms`;
+
+  if (ageMs > DATA_STALE_MS) {
+    setChipState(streamChip, "warning");
+    streamStatusText.textContent = "Stream stale";
+  } else {
+    setChipState(streamChip, "ok");
+    streamStatusText.textContent = "Streaming";
+  }
+}
+
+setInterval(updateStreamStatus, 250);
+
+// -----------------------------------------------------------------------------
+// Control listeners
+// -----------------------------------------------------------------------------
+
+pointSizeInput.addEventListener("input", () => {
+  viewerSettings.pointSize = Number(pointSizeInput.value);
+  pointSizeValue.textContent = viewerSettings.pointSize.toFixed(3);
+  updateMaterialSettings();
+});
+
+opacityInput.addEventListener("input", () => {
+  viewerSettings.opacity = Number(opacityInput.value);
+  opacityValue.textContent = viewerSettings.opacity.toFixed(2);
+  updateMaterialSettings();
+});
+
+decayInput.addEventListener("input", () => {
+  viewerSettings.decaySeconds = Number(decayInput.value);
+  decayValue.textContent =
+    `${viewerSettings.decaySeconds.toFixed(1)} s`;
+
+  if (viewerSettings.decaySeconds === 0) {
+    clearHistory();
+  }
+});
+
+colorModeInput.addEventListener("change", () => {
+  viewerSettings.colorMode = colorModeInput.value;
+
+  solidColorRow.style.display =
+    viewerSettings.colorMode === "solid"
+      ? "block"
+      : "none";
+
+  colorModeMetric.textContent =
+    viewerSettings.colorMode.charAt(0).toUpperCase() +
+    viewerSettings.colorMode.slice(1);
+
+  clearHistory();
+  updateMaterialSettings();
+});
+
+solidColorInput.addEventListener("input", () => {
+  viewerSettings.solidColor = solidColorInput.value;
+  updateMaterialSettings();
+});
+
+sizeAttenuationInput.addEventListener("change", () => {
+  viewerSettings.sizeAttenuation =
+    sizeAttenuationInput.checked;
+
+  updateMaterialSettings();
+});
+
+gridVisibleInput.addEventListener("change", () => {
+  grid.visible = gridVisibleInput.checked;
+});
+
+axesVisibleInput.addEventListener("change", () => {
+  axes.visible = axesVisibleInput.checked;
+});
+
+backgroundColorInput.addEventListener("input", () => {
+  scene.background = new THREE.Color(
+    backgroundColorInput.value
+  );
+});
+
+document.getElementById("camera3D").addEventListener(
+  "click",
+  () => setCamera([5, 5, 5])
+);
+
+document.getElementById("cameraTop").addEventListener(
+  "click",
+  () => setCamera([0, 10, 0.001])
+);
+
+document.getElementById("cameraFront").addEventListener(
+  "click",
+  () => setCamera([10, 0, 0])
+);
+
+document.getElementById("cameraSide").addEventListener(
+  "click",
+  () => setCamera([0, 0, 10])
+);
+
+document.getElementById("resetCamera").addEventListener(
+  "click",
+  setDefaultCamera
+);
+
+document.getElementById("fullscreenButton").addEventListener(
+  "click",
+  async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch (error) {
+      console.error("Fullscreen request failed:", error);
+    }
+  }
+);
+
+// -----------------------------------------------------------------------------
+// View switching
+// -----------------------------------------------------------------------------
+
+const viewButtons = document.querySelectorAll(".view-button");
+const views = document.querySelectorAll(".view");
+
+for (const button of viewButtons) {
+  button.addEventListener("click", () => {
+    if (button.disabled) {
+      return;
+    }
+
+    const targetId = button.dataset.view;
+
+    for (const candidate of views) {
+      candidate.classList.toggle(
+        "active",
+        candidate.id === targetId
+      );
+    }
+
+    for (const candidate of viewButtons) {
+      candidate.classList.toggle(
+        "active",
+        candidate === button
+      );
+    }
+
+    closeMobileSidebar();
+
+    if (targetId === "cloudView") {
+      requestAnimationFrame(resizeRenderer);
+    }
+
+    if (targetId === "scanView") {
+      requestAnimationFrame(resizeScanCanvas);
+    }
+  });
+}
+
+// -----------------------------------------------------------------------------
+// Mobile sidebar
+// -----------------------------------------------------------------------------
+
+function openMobileSidebar() {
+  sidebar.classList.add("open");
+  sidebarBackdrop.classList.add("visible");
+}
+
+function closeMobileSidebar() {
+  sidebar.classList.remove("open");
+  sidebarBackdrop.classList.remove("visible");
+}
+
+menuButton.addEventListener("click", () => {
+  if (sidebar.classList.contains("open")) {
+    closeMobileSidebar();
+  } else {
+    openMobileSidebar();
+  }
+});
+
+sidebarBackdrop.addEventListener(
+  "click",
+  closeMobileSidebar
+);
+
+// -----------------------------------------------------------------------------
+// Render loop
+// -----------------------------------------------------------------------------
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  if (pendingFrame !== null) {
+    const newestFrame = pendingFrame;
+    pendingFrame = null;
+
+    updatePointCloud(
+      new Float32Array(newestFrame)
+    );
+  }
+
+  const now = performance.now();
+
+  updateHistory(now);
+
+  if (
+    document
+      .getElementById("scanView")
+      .classList.contains("active")
+  ) {
+    drawLaserScan();
+  }
+
+  if (now - lastCloudFpsTime >= 1000) {
+    const elapsedSeconds =
+      (now - lastCloudFpsTime) / 1000;
+
+    networkFpsDiv.textContent =
+      (cloudFrameCounter / elapsedSeconds).toFixed(1);
+
+    cloudFrameCounter = 0;
+    lastCloudFpsTime = now;
+  }
+
+  controls.update();
+  renderer.render(scene, camera);
+
+  renderFrameCounter++;
+
+  if (now - lastRenderFpsTime >= 1000) {
+    const elapsedSeconds =
+      (now - lastRenderFpsTime) / 1000;
+
+    renderFpsDiv.textContent =
+      (renderFrameCounter / elapsedSeconds).toFixed(1);
+
+    renderFrameCounter = 0;
+    lastRenderFpsTime = now;
+  }
+}
+
+animate();
+
+// -----------------------------------------------------------------------------
+// Initial UI values
+// -----------------------------------------------------------------------------
+
+document.getElementById("hostText").textContent = JETSON_IP;
+document.getElementById("websocketUrl").textContent = WS_URL;
+
+pointSizeValue.textContent =
+  viewerSettings.pointSize.toFixed(3);
+
+opacityValue.textContent =
+  viewerSettings.opacity.toFixed(2);
+
+decayValue.textContent =
+  `${viewerSettings.decaySeconds.toFixed(1)} s`;
+</script>
+</body>
+</html>

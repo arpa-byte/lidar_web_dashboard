@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  >
+
+  <title>Unitree Go2 Perception Dashboard</title>
+
+  <link
+    rel="stylesheet"
+    href="./css/dashboard.css"
+  >
+</head>
+
+<body>
+  <div id="app">
+
+    <!-- ================================================================ -->
+    <!-- Top bar                                                         -->
+    <!-- ================================================================ -->
+
+    <header id="topbar">
+      <button
+        id="menuButton"
+        type="button"
+        aria-label="Open controls"
+      >
+        ☰
+      </button>
+
+      <div id="titleBlock">
+        <h1 id="dashboardTitle">
+          Unitree Go2 Perception Dashboard
+        </h1>
+
+        <div id="dashboardSubtitle">
+          Livox MID360 · Development dashboard
+        </div>
+      </div>
+
+      <div id="statusBar">
+
+        <div
+          id="cloudBridgeChip"
+          class="status-chip warning"
+        >
+          <span class="status-dot"></span>
+          <span class="status-label">Cloud bridge</span>
+          <span id="cloudBridgeText">Connecting</span>
+        </div>
+
+        <div
+          id="cloudStreamChip"
+          class="status-chip warning"
+        >
+          <span class="status-dot"></span>
+          <span class="status-label">Cloud</span>
+          <span id="cloudStreamText">Waiting</span>
+        </div>
+
+        <div
+          id="scanBridgeChip"
+          class="status-chip warning"
+        >
+          <span class="status-dot"></span>
+          <span class="status-label">Scan bridge</span>
+          <span id="scanBridgeText">Connecting</span>
+        </div>
+
+        <div
+          id="detectionBridgeChip"
+          class="status-chip warning"
+        >
+          <span class="status-dot"></span>
+          <span class="status-label">DROW3</span>
+          <span id="detectionBridgeText">Connecting</span>
+        </div>
+
+        <div class="status-chip">
+          <span class="status-label">Host</span>
+          <span id="hostText">—</span>
+        </div>
+
+      </div>
+    </header>
+
+    <!-- ================================================================ -->
+    <!-- Sidebar                                                         -->
+    <!-- ================================================================ -->
+
+    <aside id="sidebar">
+
+      <section class="panel-section">
+        <h2>Views</h2>
+
+        <div id="viewButtonContainer">
+          <!-- Buttons are generated from config.js -->
+        </div>
+      </section>
+
+      <section
+        id="cloudControlsPanel"
+        class="panel-section"
+      >
+        <h2>Point cloud</h2>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="pointSize"
+          >
+            <span>Point size</span>
+
+            <span
+              id="pointSizeValue"
+              class="control-value"
+            >
+              0.025
+            </span>
+          </label>
+
+          <input
+            id="pointSize"
+            type="range"
+            min="0.005"
+            max="0.100"
+            step="0.005"
+            value="0.025"
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="opacity"
+          >
+            <span>Opacity / alpha</span>
+
+            <span
+              id="opacityValue"
+              class="control-value"
+            >
+              1.00
+            </span>
+          </label>
+
+          <input
+            id="opacity"
+            type="range"
+            min="0.05"
+            max="1"
+            step="0.05"
+            value="1"
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="decayTime"
+          >
+            <span>Decay time</span>
+
+            <span
+              id="decayValue"
+              class="control-value"
+            >
+              0.0 s
+            </span>
+          </label>
+
+          <input
+            id="decayTime"
+            type="range"
+            min="0"
+            max="2"
+            step="0.1"
+            value="0"
+          >
+
+          <div class="note">
+            Browser-side history. Larger values increase GPU and memory use.
+          </div>
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="colorMode"
+          >
+            <span>Colour mode</span>
+          </label>
+
+          <select id="colorMode">
+            <option value="solid">
+              Solid colour
+            </option>
+
+            <option value="height">
+              Height
+            </option>
+
+            <option value="distance">
+              Distance
+            </option>
+
+            <option
+              value="intensity"
+              disabled
+            >
+              Intensity — bridge support required
+            </option>
+          </select>
+        </div>
+
+        <div
+          id="solidColorRow"
+          class="control-row"
+        >
+          <label
+            class="control-label"
+            for="solidColor"
+          >
+            <span>Solid colour</span>
+
+            <input
+              id="solidColor"
+              type="color"
+              value="#00ff88"
+            >
+          </label>
+        </div>
+
+        <div class="checkbox-row">
+          <label for="sizeAttenuation">
+            Perspective point sizing
+          </label>
+
+          <input
+            id="sizeAttenuation"
+            type="checkbox"
+            checked
+          >
+        </div>
+      </section>
+
+      <section
+        id="sceneControlsPanel"
+        class="panel-section"
+      >
+        <h2>Scene</h2>
+
+        <div class="checkbox-row">
+          <label for="gridVisible">
+            Grid
+          </label>
+
+          <input
+            id="gridVisible"
+            type="checkbox"
+            checked
+          >
+        </div>
+
+        <div class="checkbox-row">
+          <label for="axesVisible">
+            Axes
+          </label>
+
+          <input
+            id="axesVisible"
+            type="checkbox"
+            checked
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="backgroundColor"
+          >
+            <span>Background</span>
+
+            <input
+              id="backgroundColor"
+              type="color"
+              value="#000000"
+            >
+          </label>
+        </div>
+      </section>
+
+      <section
+        id="cameraControlsPanel"
+        class="panel-section"
+      >
+        <h2>Camera</h2>
+
+        <div class="button-grid">
+          <button
+            id="camera3D"
+            class="camera-button"
+            type="button"
+          >
+            3D
+          </button>
+
+          <button
+            id="cameraTop"
+            class="camera-button"
+            type="button"
+          >
+            Top
+          </button>
+
+          <button
+            id="cameraFront"
+            class="camera-button"
+            type="button"
+          >
+            Front
+          </button>
+
+          <button
+            id="cameraSide"
+            class="camera-button"
+            type="button"
+          >
+            Side
+          </button>
+        </div>
+
+        <button
+          id="resetCamera"
+          class="action-button"
+          type="button"
+        >
+          Reset camera
+        </button>
+
+        <button
+          id="fullscreenButton"
+          class="action-button"
+          type="button"
+        >
+          Full screen
+        </button>
+      </section>
+
+      <section
+        id="scanControlsPanel"
+        class="panel-section hidden"
+      >
+        <h2>LaserScan</h2>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="scanRange"
+          >
+            <span>Visible radius</span>
+
+            <span
+              id="scanRangeValue"
+              class="control-value"
+            >
+              10 m
+            </span>
+          </label>
+
+          <input
+            id="scanRange"
+            type="range"
+            min="2"
+            max="30"
+            step="1"
+            value="10"
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="scanPointSize"
+          >
+            <span>Point size</span>
+
+            <span
+              id="scanPointSizeValue"
+              class="control-value"
+            >
+              3 px
+            </span>
+          </label>
+
+          <input
+            id="scanPointSize"
+            type="range"
+            min="1"
+            max="8"
+            step="1"
+            value="3"
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="scanColor"
+          >
+            <span>Scan colour</span>
+
+            <input
+              id="scanColor"
+              type="color"
+              value="#2ee68a"
+            >
+          </label>
+        </div>
+
+<div class="checkbox-row">
+  <label for="scanGridVisible">
+    Range grid
+  </label>
+
+  <input
+    id="scanGridVisible"
+    type="checkbox"
+    checked
+  >
+</div>
+</section>
+
+<section
+  id="detectionControlsPanel"
+  class="panel-section hidden"
+>
+  <h2>DROW3 detections</h2>
+
+  <div class="control-row">
+    <label
+      class="control-label"
+      for="detectionRange"
+    >
+      <span>Visible radius</span>
+
+      <span
+        id="detectionRangeValue"
+        class="control-value"
+      >
+        10 m
+      </span>
+    </label>
+
+    <input
+      id="detectionRange"
+      type="range"
+      min="2"
+      max="30"
+      step="1"
+      value="10"
+    >
+  </div>
+
+  <div class="control-row">
+    <label
+      class="control-label"
+      for="detectionRadius"
+    >
+      <span>Marker radius</span>
+
+      <span
+        id="detectionRadiusValue"
+        class="control-value"
+      >
+        11 px
+      </span>
+    </label>
+
+    <input
+      id="detectionRadius"
+      type="range"
+      min="4"
+      max="24"
+      step="1"
+      value="11"
+    >
+  </div>
+
+  <div class="control-row">
+    <label
+      class="control-label"
+      for="detectionColor"
+    >
+      <span>Detection colour</span>
+
+      <input
+        id="detectionColor"
+        type="color"
+        value="#ff5c5c"
+      >
+    </label>
+  </div>
+
+        <div class="checkbox-row">
+          <label for="detectionScanOverlay">
+            Show LaserScan
+          </label>
+
+          <input
+            id="detectionScanOverlay"
+            type="checkbox"
+            checked
+          >
+        </div>
+
+        <div class="checkbox-row">
+          <label for="detectionGridVisible">
+            Range grid
+          </label>
+
+          <input
+            id="detectionGridVisible"
+            type="checkbox"
+            checked
+          >
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <h2>Stream information</h2>
+
+        <div class="note">
+          Cloud:
+          <span id="cloudWebSocketUrl">—</span>
+        </div>
+
+        <div class="note">
+          LaserScan:
+          <span id="scanWebSocketUrl">—</span>
+        </div>
+
+        <div class="note">
+          DROW3:
+          <span id="detectionWebSocketUrl">—</span>
+        </div>
+
+        <div class="note">
+          The current cloud bridge sends XYZ only. Intensity colouring remains
+          disabled until reflectivity is transmitted.
+        </div>
+      </section>
+
+    </aside>
+
+    <div id="sidebarBackdrop"></div>
+
+    <!-- ================================================================ -->
+    <!-- Main content                                                     -->
+    <!-- ================================================================ -->
+
+    <main id="main">
+
+      <section
+        id="cloudView"
+        class="view active"
+      >
+        <div id="rendererContainer"></div>
+
+        <div id="cloudMetrics">
+          <div class="metric-row">
+            <span>Points</span>
+            <span id="cloudPointCount">0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Cloud FPS</span>
+            <span id="cloudFps">0.0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Render FPS</span>
+            <span id="renderFps">0.0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Data age</span>
+            <span id="cloudDataAge">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>History frames</span>
+            <span id="historyCount">0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Colour</span>
+            <span id="colorModeMetric">Solid</span>
+          </div>
+        </div>
+
+        <div id="cloudHelp">
+          Drag: rotate · Wheel: zoom · Right drag: pan
+        </div>
+      </section>
+
+      <section
+        id="scanView"
+        class="view"
+      >
+        <canvas id="scanCanvas"></canvas>
+
+        <div id="scanMetrics">
+          <div class="metric-row">
+            <span>Status</span>
+            <span id="scanStatus">Connecting</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Topic</span>
+            <span id="scanTopic">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Frame</span>
+            <span id="scanFrame">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Beams</span>
+            <span id="scanBeamCount">0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Valid points</span>
+            <span id="scanPointCount">0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Scan FPS</span>
+            <span id="scanFps">0.0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Data age</span>
+            <span id="scanDataAge">—</span>
+          </div>
+        </div>
+
+        <div id="scanHelp">
+          Top-down scan · Robot forward is upward
+        </div>
+      </section>
+
+      <section
+        id="drowView"
+        class="view"
+      >
+        <canvas id="detectionCanvas"></canvas>
+
+        <div id="detectionMetrics">
+          <div class="metric-row">
+            <span>Status</span>
+            <span id="detectionStatus">Connecting</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Topic</span>
+            <span id="detectionTopic">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Frame</span>
+            <span id="detectionFrame">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Detections</span>
+            <span id="detectionCount">0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Detection FPS</span>
+            <span id="detectionFps">0.0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Data age</span>
+            <span id="detectionDataAge">—</span>
+          </div>
+        </div>
+
+        <div id="detectionHelp">
+          DROW3 PoseArray detections · Labels are frame-local
+        </div>
+      </section>
+
+      <!--
+        Future views are not represented by placeholder sections.
+
+        Their buttons are generated from config.js and remain disabled until:
+        1. a renderer module exists;
+        2. a browser endpoint exists;
+        3. the configuration enables the view.
+      -->
+
+    </main>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+  <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+  <script
+    type="module"
+    src="./js/app.js"
+  ></script>
+</body>
+</html>

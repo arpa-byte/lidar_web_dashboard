@@ -1,0 +1,113 @@
+server:
+  host: "0.0.0.0"
+  port: 8081
+  web_directory: "web"
+
+timing:
+  stale_after_ms: 2000
+  reconnect_delay_ms: 2000
+
+rendering:
+  maximum_pixel_ratio: 1.5
+  maximum_history_frames: 25
+
+streams:
+  cloud:
+    enabled: true
+    label: "Livox 3D Cloud"
+
+    ros_topic: "/livox/lidar"
+    ros_type: "sensor_msgs/msg/PointCloud2"
+
+    renderer: "pointcloud3d"
+    websocket_path: "/ws/cloud"
+
+    maximum_fps: 15.0
+    qos_depth: 10
+
+  scan:
+    enabled: true
+    label: "Horizontal LaserScan"
+
+    ros_topic: "/lidar/human_scan"
+    ros_type: "sensor_msgs/msg/LaserScan"
+
+    renderer: "laserscan2d"
+    websocket_path: "/ws/scan"
+
+    maximum_fps: 15.0
+    qos_depth: 10
+
+  drow3:
+    enabled: true
+    label: "DROW3 Detections"
+
+    ros_topic: "/lidar/person_detections"
+    ros_type: "geometry_msgs/msg/PoseArray"
+
+    renderer: "detections2d"
+    websocket_path: "/ws/detections"
+
+    maximum_fps: 15.0
+    qos_depth: 10
+
+  tracks:
+    enabled: false
+    label: "Person Tracks"
+
+    ros_topic: null
+    ros_type: null
+
+    renderer: "tracks2d"
+    websocket_path: "/ws/tracks"
+
+  tf:
+    enabled: false
+    label: "TF Frames"
+
+    ros_topic: "/tf"
+    ros_type: "tf2_msgs/msg/TFMessage"
+
+    renderer: "tf3d"
+    websocket_path: "/ws/tf"
+
+point_cloud:
+  defaults:
+    point_size: 0.025
+    opacity: 1.0
+    decay_seconds: 0.0
+    color_mode: "solid"
+    solid_color: "#00ff88"
+    background_color: "#000000"
+    grid_visible: true
+    axes_visible: true
+    size_attenuation: true
+
+  cameras:
+    default: [5.0, 5.0, 5.0]
+    top: [0.0, 10.0, 0.001]
+    front: [10.0, 0.0, 0.0]
+    side: [0.0, 0.0, 10.0]
+    target: [0.0, 0.0, 0.0]
+
+laser_scan:
+  defaults:
+    meters_per_half_view: 10
+    point_size_pixels: 3
+    point_color: "#2ee68a"
+    background_color: "#05080c"
+    robot_color: "#54a8ff"
+    grid_visible: true
+
+detections:
+  defaults:
+    meters_per_half_view: 10
+    marker_radius_pixels: 11
+    marker_color: "#ff5c5c"
+    marker_outline_color: "#ffffff"
+    label_color: "#ffffff"
+    scan_point_color: "#2ee68a"
+    background_color: "#05080c"
+    robot_color: "#54a8ff"
+    grid_visible: true
+    scan_overlay_visible: true
