@@ -8,14 +8,24 @@ import {
 export class DashboardUI {
   constructor({
     cloudView,
+    utlidarView,
     scanView,
     detectionsView = null,
     onViewChanged = null
   }) {
     this.cloudView = cloudView;
+    this.utlidarView = utlidarView;
     this.scanView = scanView;
     this.detectionsView = detectionsView;
     this.onViewChanged = onViewChanged;
+
+    /*
+     * The sidebar has one shared set of point-cloud controls.
+     * This reference determines which 3D LiDAR renderer those
+     * controls currently operate on.
+     */
+    this.activePointCloudView =
+      this.cloudView;
 
     this.activeViewId =
       CONFIG.views.find(
@@ -120,6 +130,12 @@ export class DashboardUI {
           view.id === "cloudView"
       );
 
+    const utlidarConfig =
+      CONFIG.views.find(
+        view =>
+          view.id === "utlidarView"
+      );
+
     const scanConfig =
       CONFIG.views.find(
         view =>
@@ -135,6 +151,11 @@ export class DashboardUI {
     const cloudUrlElement =
       document.getElementById(
         "cloudWebSocketUrl"
+      );
+
+    const utlidarUrlElement =
+      document.getElementById(
+        "utlidarWebSocketUrl"
       );
 
     const scanUrlElement =
@@ -154,6 +175,15 @@ export class DashboardUI {
           ?.browserEndpoint ??
         "Not configured";
     }
+
+    if (utlidarUrlElement) {
+      utlidarUrlElement.textContent =
+        utlidarConfig
+          ?.source
+          ?.browserEndpoint ??
+        "Not configured";
+    }    
+
 
     if (scanUrlElement) {
       scanUrlElement.textContent =
@@ -328,15 +358,38 @@ export class DashboardUI {
     const cloudActive =
       viewId === "cloudView";
 
+    const utlidarActive =
+      viewId === "utlidarView";
+
     const scanActive =
       viewId === "scanView";
 
     const detectionsActive =
       viewId === "drowView";
 
+    const pointCloudActive =
+      cloudActive ||
+      utlidarActive;
+
+    /*
+     * Route the shared point-cloud, scene and camera controls
+     * to whichever 3D LiDAR view is currently selected.
+     */
+    if (cloudActive) {
+      this.activePointCloudView =
+        this.cloudView;
+    } else if (utlidarActive) {
+      this.activePointCloudView =
+        this.utlidarView;
+    }
+
     this.cloudView.setActive(
       cloudActive
     );
+
+    this.utlidarView.setActive(
+      utlidarActive
+    );    
 
     this.scanView.setActive(
       scanActive
@@ -354,21 +407,21 @@ export class DashboardUI {
       ?.classList
       .toggle(
         "hidden",
-        !cloudActive
+        !pointCloudActive
       );
 
     this.sceneControlsPanel
       ?.classList
       .toggle(
         "hidden",
-        !cloudActive
+        !pointCloudActive
       );
 
     this.cameraControlsPanel
       ?.classList
       .toggle(
         "hidden",
-        !cloudActive
+        !pointCloudActive
       );
 
     this.scanControlsPanel
@@ -385,11 +438,163 @@ export class DashboardUI {
         !detectionsActive
       );
 
+    if (pointCloudActive) {
+      this.syncPointCloudControls();
+    }
+
     this.closeSidebar();
 
     this.onViewChanged?.(
       viewId
     );
+  }
+
+  syncPointCloudControls() {
+    const view =
+      this.activePointCloudView;
+
+    if (!view?.settings) {
+      return;
+    }
+
+    const settings =
+      view.settings;
+
+    const pointSizeInput =
+      document.getElementById(
+        "pointSize"
+      );
+
+    const pointSizeValue =
+      document.getElementById(
+        "pointSizeValue"
+      );
+
+    const opacityInput =
+      document.getElementById(
+        "opacity"
+      );
+
+    const opacityValue =
+      document.getElementById(
+        "opacityValue"
+      );
+
+    const decayInput =
+      document.getElementById(
+        "decayTime"
+      );
+
+    const decayValue =
+      document.getElementById(
+        "decayValue"
+      );
+
+    const colorModeInput =
+      document.getElementById(
+        "colorMode"
+      );
+
+    const solidColorInput =
+      document.getElementById(
+        "solidColor"
+      );
+
+    const solidColorRow =
+      document.getElementById(
+        "solidColorRow"
+      );
+
+    const sizeAttenuationInput =
+      document.getElementById(
+        "sizeAttenuation"
+      );
+
+    const gridVisibleInput =
+      document.getElementById(
+        "gridVisible"
+      );
+
+    const axesVisibleInput =
+      document.getElementById(
+        "axesVisible"
+      );
+
+    const backgroundColorInput =
+      document.getElementById(
+        "backgroundColor"
+      );
+
+    const controlsTitle =
+      document.getElementById(
+        "pointCloudControlsTitle"
+      );
+
+    pointSizeInput.value =
+      String(
+        settings.pointSize
+      );
+
+    pointSizeValue.textContent =
+      Number(
+        settings.pointSize
+      ).toFixed(3);
+
+    opacityInput.value =
+      String(
+        settings.opacity
+      );
+
+    opacityValue.textContent =
+      Number(
+        settings.opacity
+      ).toFixed(2);
+
+    decayInput.value =
+      String(
+        settings.decaySeconds
+      );
+
+    decayValue.textContent =
+      `${
+        Number(
+          settings.decaySeconds
+        ).toFixed(1)
+      } s`;
+
+    colorModeInput.value =
+      settings.colorMode;
+
+    solidColorInput.value =
+      settings.solidColor;
+
+    solidColorRow
+      .classList
+      .toggle(
+        "hidden",
+        settings.colorMode !==
+          "solid"
+      );
+
+    sizeAttenuationInput.checked =
+      settings.sizeAttenuation;
+
+    gridVisibleInput.checked =
+      settings.gridVisible;
+
+    axesVisibleInput.checked =
+      settings.axesVisible;
+
+    backgroundColorInput.value =
+      settings.backgroundColor;
+
+    if (controlsTitle) {
+      controlsTitle.textContent =
+        this.activeViewId ===
+        "utlidarView"
+          ? "Point cloud — Unitree Chin LiDAR"
+          : "Point cloud — Livox MID360";
+    }
   }
 
   // =========================================================================
@@ -582,8 +787,8 @@ export class DashboardUI {
         pointSizeValue.textContent =
           value.toFixed(3);
 
-        this.cloudView
-          .setPointSize(value);
+        this.activePointCloudView
+          ?.setPointSize(value);
       }
     );
 
@@ -598,8 +803,8 @@ export class DashboardUI {
         opacityValue.textContent =
           value.toFixed(2);
 
-        this.cloudView
-          .setOpacity(value);
+        this.activePointCloudView
+          ?.setOpacity(value);
       }
     );
 
@@ -614,8 +819,8 @@ export class DashboardUI {
         decayValue.textContent =
           `${value.toFixed(1)} s`;
 
-        this.cloudView
-          .setDecaySeconds(
+        this.activePointCloudView
+          ?.setDecaySeconds(
             value
           );
       }
@@ -634,16 +839,16 @@ export class DashboardUI {
             value !== "solid"
           );
 
-        this.cloudView
-          .setColorMode(value);
+        this.activePointCloudView
+          ?.setColorMode(value);
       }
     );
 
     solidColorInput.addEventListener(
       "input",
       () => {
-        this.cloudView
-          .setSolidColor(
+        this.activePointCloudView
+          ?.setSolidColor(
             solidColorInput.value
           );
       }
@@ -652,8 +857,8 @@ export class DashboardUI {
     sizeAttenuationInput.addEventListener(
       "change",
       () => {
-        this.cloudView
-          .setSizeAttenuation(
+        this.activePointCloudView
+          ?.setSizeAttenuation(
             sizeAttenuationInput
               .checked
           );
@@ -663,8 +868,8 @@ export class DashboardUI {
     gridVisibleInput.addEventListener(
       "change",
       () => {
-        this.cloudView
-          .setGridVisible(
+        this.activePointCloudView
+          ?.setGridVisible(
             gridVisibleInput
               .checked
           );
@@ -674,8 +879,8 @@ export class DashboardUI {
     axesVisibleInput.addEventListener(
       "change",
       () => {
-        this.cloudView
-          .setAxesVisible(
+        this.activePointCloudView
+          ?.setAxesVisible(
             axesVisibleInput
               .checked
           );
@@ -685,8 +890,8 @@ export class DashboardUI {
     backgroundColorInput.addEventListener(
       "input",
       () => {
-        this.cloudView
-          .setBackgroundColor(
+        this.activePointCloudView
+          ?.setBackgroundColor(
             backgroundColorInput
               .value
           );
@@ -700,8 +905,8 @@ export class DashboardUI {
       .addEventListener(
         "click",
         () => {
-          this.cloudView
-            .setCamera(
+          this.activePointCloudView
+            ?.setCamera(
               CONFIG
                 .pointCloud
                 .cameras
@@ -717,8 +922,8 @@ export class DashboardUI {
       .addEventListener(
         "click",
         () => {
-          this.cloudView
-            .setCamera(
+          this.activePointCloudView
+            ?.setCamera(
               CONFIG
                 .pointCloud
                 .cameras
@@ -734,8 +939,8 @@ export class DashboardUI {
       .addEventListener(
         "click",
         () => {
-          this.cloudView
-            .setCamera(
+          this.activePointCloudView
+            ?.setCamera(
               CONFIG
                 .pointCloud
                 .cameras
@@ -751,8 +956,8 @@ export class DashboardUI {
       .addEventListener(
         "click",
         () => {
-          this.cloudView
-            .setCamera(
+          this.activePointCloudView
+            ?.setCamera(
               CONFIG
                 .pointCloud
                 .cameras
@@ -768,7 +973,7 @@ export class DashboardUI {
       .addEventListener(
         "click",
         () => {
-          this.cloudView
+          this.activePointCloudView
             .resetCamera();
         }
       );

@@ -63,6 +63,24 @@
         </div>
 
         <div
+          id="utlidarBridgeChip"
+          class="status-chip warning"
+        >
+          <span class="status-dot"></span>
+          <span class="status-label">Chin bridge</span>
+          <span id="utlidarBridgeText">Connecting</span>
+        </div>
+
+        <div
+          id="utlidarStreamChip"
+          class="status-chip warning"
+        >
+          <span class="status-dot"></span>
+          <span class="status-label">Chin LiDAR</span>
+          <span id="utlidarStreamText">Waiting</span>
+        </div>
+
+        <div
           id="scanBridgeChip"
           class="status-chip warning"
         >
@@ -106,7 +124,9 @@
         id="cloudControlsPanel"
         class="panel-section"
       >
-        <h2>Point cloud</h2>
+        <h2 id="pointCloudControlsTitle">
+          Point cloud — Livox MID360
+        </h2>
 
         <div class="control-row">
           <label
@@ -177,7 +197,7 @@
             id="decayTime"
             type="range"
             min="0"
-            max="2"
+            max="20"
             step="0.1"
             value="0"
           >
@@ -540,6 +560,11 @@
         </div>
 
         <div class="note">
+          Unitree chin LiDAR:
+          <span id="utlidarWebSocketUrl">—</span>
+        </div>
+
+        <div class="note">
           LaserScan:
           <span id="scanWebSocketUrl">—</span>
         </div>
@@ -605,6 +630,49 @@
 
         <div id="cloudHelp">
           Drag: rotate · Wheel: zoom · Right drag: pan
+        </div>
+      </section>
+
+      <section
+        id="utlidarView"
+        class="view"
+      >
+        <div id="utlidarRendererContainer"></div>
+
+        <div id="utlidarMetrics">
+          <div class="metric-row">
+            <span>Topic</span>
+            <span id="utlidarTopic">/utlidar/cloud</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Frame</span>
+            <span id="utlidarFrame">utlidar_lidar</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Points</span>
+            <span id="utlidarPointCount">0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Cloud FPS</span>
+            <span id="utlidarCloudFps">0.0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Render FPS</span>
+            <span id="utlidarRenderFps">0.0</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Data age</span>
+            <span id="utlidarDataAge">—</span>
+          </div>
+        </div>
+
+        <div id="utlidarHelp">
+          Unitree chin LiDAR · Native frame: utlidar_lidar
         </div>
       </section>
 

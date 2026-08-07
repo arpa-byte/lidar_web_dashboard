@@ -25,6 +25,22 @@ streams:
     maximum_fps: 15.0
     qos_depth: 10
 
+  utlidar:
+    enabled: true
+    label: "Unitree Chin LiDAR"
+
+    # Normalized 3D cloud published by go2_lidar/lidar_node.
+    # For lidar:=go2, the source is /utlidar/cloud and the native
+    # frame remains utlidar_lidar.
+    ros_topic: "/lidar/points"
+    ros_type: "sensor_msgs/msg/PointCloud2"
+
+    renderer: "pointcloud3d"
+    websocket_path: "/ws/utlidar"
+
+    maximum_fps: 15.0
+    qos_depth: 5
+
   scan:
     enabled: true
     label: "Horizontal LaserScan"

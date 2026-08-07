@@ -9,6 +9,7 @@ import {
   ReconnectingWebSocketClient
 } from "./websocket-client.js";
 
+
 export class CloudView {
   constructor() {
     this.viewConfig =
@@ -16,7 +17,7 @@ export class CloudView {
 
     if (!this.viewConfig?.enabled) {
       throw new Error(
-        "Cloud view is not enabled."
+        "Livox cloud view is not enabled."
       );
     }
 
@@ -30,14 +31,14 @@ export class CloudView {
         "cloudBridgeChip"
       );
 
-    this.streamChip =
-      document.getElementById(
-        "cloudStreamChip"
-      );
-
     this.bridgeText =
       document.getElementById(
         "cloudBridgeText"
+      );
+
+    this.streamChip =
+      document.getElementById(
+        "cloudStreamChip"
       );
 
     this.streamText =
@@ -45,42 +46,89 @@ export class CloudView {
         "cloudStreamText"
       );
 
-    this.pointCountDiv =
+    this.pointCountElement =
       document.getElementById(
         "cloudPointCount"
       );
 
-    this.cloudFpsDiv =
+    this.cloudFpsElement =
       document.getElementById(
         "cloudFps"
       );
 
-    this.renderFpsDiv =
+    this.renderFpsElement =
       document.getElementById(
         "renderFps"
       );
 
-    this.dataAgeDiv =
+    this.dataAgeElement =
       document.getElementById(
         "cloudDataAge"
       );
 
-    this.historyCountDiv =
+    this.historyCountElement =
       document.getElementById(
         "historyCount"
       );
 
-    this.colorModeMetric =
+    this.colorModeElement =
       document.getElementById(
         "colorModeMetric"
       );
+
+    const requiredElements = {
+      rendererContainer:
+        this.container,
+
+      cloudBridgeChip:
+        this.bridgeChip,
+
+      cloudBridgeText:
+        this.bridgeText,
+
+      cloudStreamChip:
+        this.streamChip,
+
+      cloudStreamText:
+        this.streamText,
+
+      cloudPointCount:
+        this.pointCountElement,
+
+      cloudFps:
+        this.cloudFpsElement,
+
+      renderFps:
+        this.renderFpsElement,
+
+      cloudDataAge:
+        this.dataAgeElement,
+
+      historyCount:
+        this.historyCountElement,
+
+      colorModeMetric:
+        this.colorModeElement
+    };
+
+    for (
+      const [elementId, element]
+      of Object.entries(requiredElements)
+    ) {
+      if (!element) {
+        throw new Error(
+          `Missing #${elementId} in index.html.`
+        );
+      }
+    }
 
     this.settings = {
       ...CONFIG.pointCloud.defaults
     };
 
-    this.pendingFrame = null;
+    this.active = false;
 
+    this.pendingFrame = null;
     this.lastMessageTime = 0;
 
     this.cloudFrameCounter = 0;
@@ -92,22 +140,40 @@ export class CloudView {
     this.lastRenderFpsTime =
       performance.now();
 
-    this.active = true;
-
     this.historyFrames = [];
 
     this.initializeScene();
     this.initializeConnection();
     this.initializeStatusTimer();
     this.initializeAnimation();
+    this.resize();
   }
 
   initializeScene() {
-    this.scene = new THREE.Scene();
+    if (
+      typeof THREE === "undefined"
+    ) {
+      throw new Error(
+        "Three.js is not loaded."
+      );
+    }
+
+    if (
+      typeof THREE.OrbitControls ===
+      "undefined"
+    ) {
+      throw new Error(
+        "Three.js OrbitControls is not loaded."
+      );
+    }
+
+    this.scene =
+      new THREE.Scene();
 
     this.scene.background =
       new THREE.Color(
-        this.settings.backgroundColor
+        this.settings
+          .backgroundColor
       );
 
     this.camera =
@@ -143,81 +209,44 @@ export class CloudView {
         this.renderer.domElement
       );
 
-    this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.08;
-    this.controls.screenSpacePanning = true;
+    this.controls.enableDamping =
+      true;
+
+    this.controls.dampingFactor =
+      0.08;
 
     this.grid =
       new THREE.GridHelper(
         20,
-        20
+        20,
+        0x35506a,
+        0x25303b
       );
 
     this.grid.visible =
       this.settings.gridVisible;
 
-    this.scene.add(this.grid);
+    this.scene.add(
+      this.grid
+    );
 
     this.axes =
-      new THREE.AxesHelper(2);
+      new THREE.AxesHelper(1);
 
     this.axes.visible =
       this.settings.axesVisible;
 
-    this.scene.add(this.axes);
-
-    this.geometry =
-      new THREE.BufferGeometry();
-
-    this.material =
-      new THREE.PointsMaterial({
-        size:
-          this.settings.pointSize,
-
-        color:
-          this.settings.solidColor,
-
-        opacity:
-          this.settings.opacity,
-
-        transparent:
-          this.settings.opacity < 1,
-
-        depthWrite:
-          this.settings.opacity >= 1,
-
-        sizeAttenuation:
-          this.settings.sizeAttenuation,
-
-        vertexColors: false
-      });
-
-    this.pointCloud =
-      new THREE.Points(
-        this.geometry,
-        this.material
-      );
-
-    this.pointCloud.frustumCulled =
-      false;
-
     this.scene.add(
-      this.pointCloud
-    );
-
-    this.historyGroup =
-      new THREE.Group();
-
-    this.scene.add(
-      this.historyGroup
+      this.axes
     );
 
     this.setCamera(
       CONFIG.pointCloud
-        .cameras.default
+        .cameras
+        .default
     );
 
-    this.resize();
+    this.updateColorModeMetric();
   }
 
   initializeConnection() {
@@ -246,6 +275,15 @@ export class CloudView {
         },
 
         onMessage: event => {
+          if (
+            !(
+              event.data
+              instanceof ArrayBuffer
+            )
+          ) {
+            return;
+          }
+
           this.pendingFrame =
             event.data;
 
@@ -273,14 +311,6 @@ export class CloudView {
 
           this.bridgeText.textContent =
             "Offline";
-
-          this.setChipState(
-            this.streamChip,
-            "warning"
-          );
-
-          this.streamText.textContent =
-            "Waiting";
         }
       });
 
@@ -290,7 +320,9 @@ export class CloudView {
   initializeStatusTimer() {
     this.statusTimer =
       window.setInterval(
-        () => this.updateStatus(),
+        () => {
+          this.updateStatus();
+        },
         250
       );
   }
@@ -309,84 +341,529 @@ export class CloudView {
 
         this.pendingFrame = null;
 
-        this.updatePointCloud(
-          new Float32Array(
-            newestFrame
-          )
+        this.consumeFrame(
+          newestFrame
         );
+      }
+
+      this.pruneHistory();
+
+      if (!this.active) {
+        return;
       }
 
       const now =
         performance.now();
 
-      this.updateHistory(now);
-      this.updateFps(now);
-
       this.controls.update();
 
-      /*
-       * Continue rendering even when hidden.
-       * This keeps state stable during view
-       * switching and avoids reinitialization.
-       */
       this.renderer.render(
         this.scene,
         this.camera
       );
 
       this.renderFrameCounter++;
+
+      if (
+        now -
+        this.lastRenderFpsTime >=
+        1000
+      ) {
+        const elapsedSeconds =
+          (
+            now -
+            this.lastRenderFpsTime
+          ) / 1000;
+
+        this.renderFpsElement
+          .textContent =
+          (
+            this.renderFrameCounter /
+            elapsedSeconds
+          ).toFixed(1);
+
+        this.renderFrameCounter = 0;
+        this.lastRenderFpsTime = now;
+      }
     };
 
     animate();
   }
 
-  setActive(active) {
-    this.active = active;
-
-    if (active) {
-      window.requestAnimationFrame(
-        () => this.resize()
+  consumeFrame(arrayBuffer) {
+    const values =
+      new Float32Array(
+        arrayBuffer
       );
+
+    const usableLength =
+      values.length -
+      (
+        values.length % 3
+      );
+
+    if (usableLength === 0) {
+      return;
+    }
+
+    const positions =
+      usableLength ===
+      values.length
+        ? values
+        : values.slice(
+            0,
+            usableLength
+          );
+
+    if (
+      Number(
+        this.settings
+          .decaySeconds
+      ) <= 0
+    ) {
+      this.clearHistory();
+    }
+
+    const frame =
+      this.createCloudFrame(
+        positions
+      );
+
+    this.historyFrames.push(
+      frame
+    );
+
+    this.scene.add(
+      frame.points
+    );
+
+    this.pointCountElement
+      .textContent =
+      String(
+        positions.length / 3
+      );
+
+    this.pruneHistory();
+    this.updateHistoryMetric();
+  }
+
+  createCloudFrame(positions) {
+    const geometry =
+      new THREE.BufferGeometry();
+
+    geometry.setAttribute(
+      "position",
+      new THREE.BufferAttribute(
+        positions,
+        3
+      )
+    );
+
+    if (
+      this.settings.colorMode !==
+      "solid"
+    ) {
+      const colors =
+        this.createVertexColors(
+          positions,
+          this.settings.colorMode
+        );
+
+      geometry.setAttribute(
+        "color",
+        new THREE.BufferAttribute(
+          colors,
+          3
+        )
+      );
+    }
+
+    geometry.computeBoundingSphere();
+
+    const material =
+      this.createMaterial();
+
+    const points =
+      new THREE.Points(
+        geometry,
+        material
+      );
+
+    return {
+      createdAt:
+        performance.now(),
+
+      geometry,
+      material,
+      points
+    };
+  }
+
+  createMaterial() {
+    const materialOptions = {
+      size:
+        Number(
+          this.settings.pointSize
+        ),
+
+      transparent: true,
+
+      opacity:
+        Number(
+          this.settings.opacity
+        ),
+
+      sizeAttenuation:
+        Boolean(
+          this.settings
+            .sizeAttenuation
+        ),
+
+      vertexColors:
+        this.settings.colorMode !==
+        "solid"
+    };
+
+    if (
+      this.settings.colorMode ===
+      "solid"
+    ) {
+      materialOptions.color =
+        new THREE.Color(
+          this.settings
+            .solidColor
+        );
+    }
+
+    return new THREE.PointsMaterial(
+      materialOptions
+    );
+  }
+
+  createVertexColors(
+    positions,
+    colorMode
+  ) {
+    const colors =
+      new Float32Array(
+        positions.length
+      );
+
+    const color =
+      new THREE.Color();
+
+    let minimum = Infinity;
+    let maximum = -Infinity;
+
+    const values =
+      new Float32Array(
+        positions.length / 3
+      );
+
+    for (
+      let pointIndex = 0;
+      pointIndex <
+      positions.length / 3;
+      pointIndex++
+    ) {
+      const offset =
+        pointIndex * 3;
+
+      const x =
+        positions[offset];
+
+      const y =
+        positions[offset + 1];
+
+      const z =
+        positions[offset + 2];
+
+      let value;
+
+      if (
+        colorMode === "height"
+      ) {
+        value = y;
+      } else {
+        value =
+          Math.sqrt(
+            x * x +
+            y * y +
+            z * z
+          );
+      }
+
+      values[pointIndex] =
+        value;
+
+      minimum =
+        Math.min(
+          minimum,
+          value
+        );
+
+      maximum =
+        Math.max(
+          maximum,
+          value
+        );
+    }
+
+    const range =
+      Math.max(
+        maximum - minimum,
+        0.000001
+      );
+
+    for (
+      let pointIndex = 0;
+      pointIndex <
+      values.length;
+      pointIndex++
+    ) {
+      const normalized =
+        (
+          values[pointIndex] -
+          minimum
+        ) / range;
+
+      color.setHSL(
+        (
+          0.66 *
+          (
+            1 -
+            normalized
+          )
+        ),
+        1,
+        0.5
+      );
+
+      const offset =
+        pointIndex * 3;
+
+      colors[offset] =
+        color.r;
+
+      colors[offset + 1] =
+        color.g;
+
+      colors[offset + 2] =
+        color.b;
+    }
+
+    return colors;
+  }
+
+  pruneHistory() {
+    if (
+      this.historyFrames.length === 0
+    ) {
+      this.updateHistoryMetric();
+      return;
+    }
+
+    const decaySeconds =
+      Number(
+        this.settings
+          .decaySeconds
+      );
+
+    const maximumFrames =
+      Number(
+        CONFIG.rendering
+          .maximumHistoryFrames
+      );
+
+    const now =
+      performance.now();
+
+    while (
+      this.historyFrames.length >
+      maximumFrames
+    ) {
+      this.removeOldestFrame();
+    }
+
+    if (decaySeconds <= 0) {
+      while (
+        this.historyFrames.length > 1
+      ) {
+        this.removeOldestFrame();
+      }
+    } else {
+      const maximumAgeMs =
+        decaySeconds * 1000;
+
+      while (
+        this.historyFrames.length >
+        1 &&
+        now -
+        this.historyFrames[0]
+          .createdAt >
+        maximumAgeMs
+      ) {
+        this.removeOldestFrame();
+      }
+    }
+
+    this.updateFrameOpacities();
+    this.updateHistoryMetric();
+  }
+
+  updateFrameOpacities() {
+    const frameCount =
+      this.historyFrames.length;
+
+    if (frameCount === 0) {
+      return;
+    }
+
+    const baseOpacity =
+      Number(
+        this.settings.opacity
+      );
+
+    for (
+      let index = 0;
+      index < frameCount;
+      index++
+    ) {
+      const ageRatio =
+        frameCount === 1
+          ? 1
+          : (
+              index + 1
+            ) / frameCount;
+
+      const opacity =
+        Number(
+          this.settings
+            .decaySeconds
+        ) <= 0
+          ? baseOpacity
+          : (
+              baseOpacity *
+              Math.max(
+                ageRatio,
+                0.1
+              )
+            );
+
+      this.historyFrames[
+        index
+      ].material.opacity =
+        opacity;
+
+      this.historyFrames[
+        index
+      ].material.transparent =
+        opacity < 1;
+
+      this.historyFrames[
+        index
+      ].material.needsUpdate =
+        true;
     }
   }
 
-  resize() {
-    const width =
-      Math.max(
-        this.container.clientWidth,
-        1
-      );
+  removeOldestFrame() {
+    const frame =
+      this.historyFrames.shift();
 
-    const height =
-      Math.max(
-        this.container.clientHeight,
-        1
-      );
+    if (!frame) {
+      return;
+    }
 
-    this.camera.aspect =
-      width / height;
-
-    this.camera
-      .updateProjectionMatrix();
-
-    this.renderer.setSize(
-      width,
-      height,
-      false
+    this.scene.remove(
+      frame.points
     );
+
+    frame.geometry.dispose();
+    frame.material.dispose();
   }
 
-  setChipState(chip, state) {
-    chip.classList.remove(
-      "ok",
-      "warning",
-      "error"
-    );
+  clearHistory() {
+    while (
+      this.historyFrames.length > 0
+    ) {
+      this.removeOldestFrame();
+    }
 
-    chip.classList.add(state);
+    this.updateHistoryMetric();
+  }
+
+  rebuildExistingFrames() {
+    const savedFrames =
+      this.historyFrames.map(
+        frame => ({
+          createdAt:
+            frame.createdAt,
+
+          positions:
+            new Float32Array(
+              frame.geometry
+                .getAttribute(
+                  "position"
+                )
+                .array
+            )
+        })
+      );
+
+    this.clearHistory();
+
+    for (
+      const savedFrame
+      of savedFrames
+    ) {
+      const frame =
+        this.createCloudFrame(
+          savedFrame.positions
+        );
+
+      frame.createdAt =
+        savedFrame.createdAt;
+
+      this.historyFrames.push(
+        frame
+      );
+
+      this.scene.add(
+        frame.points
+      );
+    }
+
+    this.updateFrameOpacities();
+    this.updateHistoryMetric();
   }
 
   updateStatus() {
+    const now =
+      performance.now();
+
+    if (
+      now -
+      this.lastCloudFpsTime >=
+      1000
+    ) {
+      const elapsedSeconds =
+        (
+          now -
+          this.lastCloudFpsTime
+        ) / 1000;
+
+      this.cloudFpsElement
+        .textContent =
+        (
+          this.cloudFrameCounter /
+          elapsedSeconds
+        ).toFixed(1);
+
+      this.cloudFrameCounter = 0;
+      this.lastCloudFpsTime = now;
+    }
+
     if (!this.client.isOpen()) {
       this.setChipState(
         this.streamChip,
@@ -394,9 +871,9 @@ export class CloudView {
       );
 
       this.streamText.textContent =
-        "Bridge offline";
+        "Offline";
 
-      this.dataAgeDiv.textContent =
+      this.dataAgeElement.textContent =
         "—";
 
       return;
@@ -411,24 +888,25 @@ export class CloudView {
       );
 
       this.streamText.textContent =
-        "No LiDAR data";
+        "Waiting";
 
-      this.dataAgeDiv.textContent =
+      this.dataAgeElement.textContent =
         "—";
 
       return;
     }
 
-    const ageMs =
-      performance.now() -
+    const age =
+      now -
       this.lastMessageTime;
 
-    this.dataAgeDiv.textContent =
-      `${Math.round(ageMs)} ms`;
+    this.dataAgeElement.textContent =
+      `${Math.round(age)} ms`;
 
     if (
-      ageMs >
-      CONFIG.timing.staleAfterMs
+      age >
+      CONFIG.timing
+        .staleAfterMs
     ) {
       this.setChipState(
         this.streamChip,
@@ -436,7 +914,7 @@ export class CloudView {
       );
 
       this.streamText.textContent =
-        "Stream stale";
+        "Stale";
     } else {
       this.setChipState(
         this.streamChip,
@@ -448,661 +926,167 @@ export class CloudView {
     }
   }
 
-  updateFps(now) {
-    if (
-      now -
-      this.lastCloudFpsTime >=
-      1000
-    ) {
-      const elapsedSeconds =
-        (
-          now -
-          this.lastCloudFpsTime
-        ) / 1000;
-
-      this.cloudFpsDiv.textContent =
-        (
-          this.cloudFrameCounter /
-          elapsedSeconds
-        ).toFixed(1);
-
-      this.cloudFrameCounter = 0;
-
-      this.lastCloudFpsTime =
-        now;
-    }
-
-    if (
-      now -
-      this.lastRenderFpsTime >=
-      1000
-    ) {
-      const elapsedSeconds =
-        (
-          now -
-          this.lastRenderFpsTime
-        ) / 1000;
-
-      this.renderFpsDiv.textContent =
-        (
-          this.renderFrameCounter /
-          elapsedSeconds
-        ).toFixed(1);
-
-      this.renderFrameCounter = 0;
-
-      this.lastRenderFpsTime =
-        now;
-    }
-  }
-
-  updatePointCloud(floatArray) {
-    const requiredLength =
-      floatArray.length;
-
-    let positionAttribute =
-      this.geometry.getAttribute(
-        "position"
-      );
-
-    if (
-      !positionAttribute ||
-      positionAttribute
-        .array
-        .length !==
-        requiredLength
-    ) {
-      positionAttribute =
-        new THREE.BufferAttribute(
-          floatArray,
-          3
-        );
-
-      positionAttribute.setUsage(
-        THREE.DynamicDrawUsage
-      );
-
-      this.geometry.setAttribute(
-        "position",
-        positionAttribute
-      );
-    } else {
-      positionAttribute
-        .array
-        .set(floatArray);
-
-      positionAttribute.needsUpdate =
-        true;
-    }
-
-    if (
-      this.settings.colorMode ===
-        "height" ||
-      this.settings.colorMode ===
-        "distance"
-    ) {
-      const colorArray =
-        this.createColorArray(
-          floatArray,
-          this.settings.colorMode
-        );
-
-      let colorAttribute =
-        this.geometry.getAttribute(
-          "color"
-        );
-
-      if (
-        !colorAttribute ||
-        colorAttribute
-          .array
-          .length !==
-          colorArray.length
-      ) {
-        colorAttribute =
-          new THREE.BufferAttribute(
-            colorArray,
-            3
-          );
-
-        colorAttribute.setUsage(
-          THREE.DynamicDrawUsage
-        );
-
-        this.geometry.setAttribute(
-          "color",
-          colorAttribute
-        );
-      } else {
-        colorAttribute
-          .array
-          .set(colorArray);
-
-        colorAttribute.needsUpdate =
-          true;
-      }
-
-      this.material.vertexColors =
-        true;
-    } else {
-      this.material.vertexColors =
-        false;
-
-      this.material.color.set(
-        this.settings.solidColor
-      );
-    }
-
-    this.geometry.setDrawRange(
-      0,
-      requiredLength / 3
-    );
-
-    this.material.needsUpdate =
-      true;
-
-    this.pointCountDiv.textContent =
-      String(requiredLength / 3);
-
-    if (
-      this.settings.decaySeconds >
-      0
-    ) {
-      this.addHistoryFrame(
-        floatArray
-      );
-    }
-  }
-
-  createColorArray(
-    floatArray,
-    mode
-  ) {
-    const colors =
-      new Float32Array(
-        floatArray.length
-      );
-
-    const [
-      minimum,
-      maximum
-    ] =
-      this.calculateValueRange(
-        floatArray,
-        mode
-      );
-
-    const span =
-      maximum - minimum;
-
-    for (
-      let index = 0;
-      index < floatArray.length;
-      index += 3
-    ) {
-      const x =
-        floatArray[index];
-
-      const y =
-        floatArray[index + 1];
-
-      const z =
-        floatArray[index + 2];
-
-      const value =
-        mode === "height"
-          ? y
-          : Math.sqrt(
-              (x * x) +
-              (y * y) +
-              (z * z)
-            );
-
-      const normalized =
-        (value - minimum) /
-        span;
-
-      const [r, g, b] =
-        this.gradientColor(
-          normalized
-        );
-
-      colors[index] = r;
-      colors[index + 1] = g;
-      colors[index + 2] = b;
-    }
-
-    return colors;
-  }
-
-  calculateValueRange(
-    floatArray,
-    mode
-  ) {
-    let minimum = Infinity;
-    let maximum = -Infinity;
-
-    for (
-      let index = 0;
-      index < floatArray.length;
-      index += 3
-    ) {
-      const x =
-        floatArray[index];
-
-      const y =
-        floatArray[index + 1];
-
-      const z =
-        floatArray[index + 2];
-
-      const value =
-        mode === "height"
-          ? y
-          : Math.sqrt(
-              (x * x) +
-              (y * y) +
-              (z * z)
-            );
-
-      if (value < minimum) {
-        minimum = value;
-      }
-
-      if (value > maximum) {
-        maximum = value;
-      }
-    }
-
-    if (
-      !Number.isFinite(minimum) ||
-      !Number.isFinite(maximum)
-    ) {
-      return [0, 1];
-    }
-
-    if (
-      Math.abs(
-        maximum - minimum
-      ) < 1e-6
-    ) {
-      maximum =
-        minimum + 1;
-    }
-
-    return [
-      minimum,
-      maximum
-    ];
-  }
-
-  gradientColor(value) {
-    const t =
-      Math.max(
-        0,
-        Math.min(1, value)
-      );
-
-    if (t < 0.25) {
-      const p = t / 0.25;
-
-      return [
-        0,
-        p,
-        1
-      ];
-    }
-
-    if (t < 0.5) {
-      const p =
-        (t - 0.25) /
-        0.25;
-
-      return [
-        0,
-        1,
-        1 - p
-      ];
-    }
-
-    if (t < 0.75) {
-      const p =
-        (t - 0.5) /
-        0.25;
-
-      return [
-        p,
-        1,
-        0
-      ];
-    }
-
-    const p =
-      (t - 0.75) /
-      0.25;
-
-    return [
-      1,
-      1 - p,
-      0
-    ];
-  }
-
-  addHistoryFrame(floatArray) {
-    const positions =
-      new Float32Array(
-        floatArray
-      );
-
-    const geometry =
-      new THREE.BufferGeometry();
-
-    geometry.setAttribute(
-      "position",
-      new THREE.BufferAttribute(
-        positions,
-        3
-      )
-    );
-
-    const usesVertexColors =
-      this.settings.colorMode ===
-        "height" ||
-      this.settings.colorMode ===
-        "distance";
-
-    if (usesVertexColors) {
-      const colors =
-        this.createColorArray(
-          positions,
-          this.settings.colorMode
-        );
-
-      geometry.setAttribute(
-        "color",
-        new THREE.BufferAttribute(
-          colors,
-          3
-        )
-      );
-    }
-
-    const material =
-      new THREE.PointsMaterial({
-        size:
-          this.settings.pointSize,
-
-        color:
-          this.settings.solidColor,
-
-        opacity:
-          this.settings.opacity,
-
-        transparent: true,
-        depthWrite: false,
-
-        sizeAttenuation:
-          this.settings
-            .sizeAttenuation,
-
-        vertexColors:
-          usesVertexColors
-      });
-
-    const points =
-      new THREE.Points(
-        geometry,
-        material
-      );
-
-    points.frustumCulled =
-      false;
-
-    this.historyGroup.add(
-      points
-    );
-
-    this.historyFrames.push({
-      object: points,
-      createdAt:
-        performance.now()
-    });
-
-    while (
-      this.historyFrames.length >
-      CONFIG.rendering
-        .maximumHistoryFrames
-    ) {
-      this.removeOldestHistoryFrame();
-    }
-  }
-
-  removeOldestHistoryFrame() {
-    const frame =
-      this.historyFrames.shift();
-
-    if (!frame) {
-      return;
-    }
-
-    this.historyGroup.remove(
-      frame.object
-    );
-
-    frame.object
-      .geometry
-      .dispose();
-
-    frame.object
-      .material
-      .dispose();
-  }
-
-  clearHistory() {
-    while (
-      this.historyFrames.length >
-      0
-    ) {
-      this.removeOldestHistoryFrame();
-    }
-
-    this.historyCountDiv.textContent =
-      "0";
-  }
-
-  updateHistory(now) {
-    if (
-      this.settings.decaySeconds <=
-      0
-    ) {
-      if (
-        this.historyFrames.length >
-        0
-      ) {
-        this.clearHistory();
-      }
-
-      return;
-    }
-
-    const lifetimeMs =
-      this.settings.decaySeconds *
-      1000;
-
-    for (
-      let index =
-        this.historyFrames.length - 1;
-      index >= 0;
-      index--
-    ) {
-      const frame =
-        this.historyFrames[index];
-
-      const age =
-        now - frame.createdAt;
-
-      if (age >= lifetimeMs) {
-        this.historyGroup.remove(
-          frame.object
-        );
-
-        frame.object
-          .geometry
-          .dispose();
-
-        frame.object
-          .material
-          .dispose();
-
-        this.historyFrames.splice(
-          index,
-          1
-        );
-
-        continue;
-      }
-
-      const remainingFraction =
-        1 -
-        (age / lifetimeMs);
-
-      frame.object.material.opacity =
-        this.settings.opacity *
-        remainingFraction;
-
-      frame.object.material.size =
-        this.settings.pointSize;
-
-      frame.object
-        .material
-        .sizeAttenuation =
-        this.settings
-          .sizeAttenuation;
-    }
-
-    this.historyCountDiv.textContent =
+  updateHistoryMetric() {
+    this.historyCountElement
+      .textContent =
       String(
         this.historyFrames.length
       );
   }
 
-  updateMaterialSettings() {
-    this.material.size =
-      this.settings.pointSize;
+  updateColorModeMetric() {
+    const labels = {
+      solid:
+        "Solid",
 
-    this.material.opacity =
-      this.settings.opacity;
+      height:
+        "Height",
 
-    this.material.transparent =
-      this.settings.opacity < 1;
+      distance:
+        "Distance"
+    };
 
-    this.material.depthWrite =
-      this.settings.opacity >= 1;
+    this.colorModeElement
+      .textContent =
+      labels[
+        this.settings.colorMode
+      ] ??
+      this.settings.colorMode;
+  }
 
-    this.material.sizeAttenuation =
-      this.settings
-        .sizeAttenuation;
+  setChipState(
+    chip,
+    state
+  ) {
+    chip.classList.remove(
+      "ok",
+      "warning",
+      "error"
+    );
 
-    if (
-      this.settings.colorMode ===
-      "solid"
-    ) {
-      this.material.vertexColors =
-        false;
+    chip.classList.add(
+      state
+    );
+  }
 
-      this.material.color.set(
-        this.settings.solidColor
+  setActive(active) {
+    this.active =
+      Boolean(active);
+
+    if (this.active) {
+      window.requestAnimationFrame(
+        () => {
+          this.resize();
+        }
       );
     }
+  }
 
-    this.material.needsUpdate =
-      true;
+  resize() {
+    const width =
+      this.container.clientWidth;
 
-    for (
-      const frame
-      of this.historyFrames
+    const height =
+      this.container.clientHeight;
+
+    if (
+      width <= 0 ||
+      height <= 0
     ) {
-      frame.object.material.size =
-        this.settings.pointSize;
-
-      frame.object
-        .material
-        .sizeAttenuation =
-        this.settings
-          .sizeAttenuation;
-
-      if (
-        this.settings.colorMode ===
-        "solid"
-      ) {
-        frame.object
-          .material
-          .vertexColors = false;
-
-        frame.object
-          .material
-          .color
-          .set(
-            this.settings.solidColor
-          );
-      }
-
-      frame.object
-        .material
-        .needsUpdate = true;
+      return;
     }
+
+    this.camera.aspect =
+      width / height;
+
+    this.camera
+      .updateProjectionMatrix();
+
+    this.renderer.setSize(
+      width,
+      height,
+      false
+    );
   }
 
   setPointSize(value) {
     this.settings.pointSize =
       Number(value);
 
-    this.updateMaterialSettings();
+    for (
+      const frame
+      of this.historyFrames
+    ) {
+      frame.material.size =
+        this.settings.pointSize;
+
+      frame.material.needsUpdate =
+        true;
+    }
   }
 
   setOpacity(value) {
     this.settings.opacity =
       Number(value);
 
-    this.updateMaterialSettings();
+    this.updateFrameOpacities();
   }
 
   setDecaySeconds(value) {
     this.settings.decaySeconds =
       Number(value);
 
-    if (
-      this.settings.decaySeconds ===
-      0
-    ) {
-      this.clearHistory();
-    }
+    this.pruneHistory();
   }
 
   setColorMode(value) {
     this.settings.colorMode =
       value;
 
-    this.colorModeMetric.textContent =
-      value.charAt(0).toUpperCase() +
-      value.slice(1);
-
-    this.clearHistory();
-    this.updateMaterialSettings();
+    this.updateColorModeMetric();
+    this.rebuildExistingFrames();
   }
 
   setSolidColor(value) {
     this.settings.solidColor =
       value;
 
-    this.updateMaterialSettings();
+    if (
+      this.settings.colorMode !==
+      "solid"
+    ) {
+      return;
+    }
+
+    for (
+      const frame
+      of this.historyFrames
+    ) {
+      frame.material.color.set(
+        value
+      );
+
+      frame.material.needsUpdate =
+        true;
+    }
   }
 
   setSizeAttenuation(value) {
     this.settings.sizeAttenuation =
       Boolean(value);
 
-    this.updateMaterialSettings();
+    for (
+      const frame
+      of this.historyFrames
+    ) {
+      frame.material
+        .sizeAttenuation =
+        this.settings
+          .sizeAttenuation;
+
+      frame.material.needsUpdate =
+        true;
+    }
   }
 
   setGridVisible(value) {
@@ -1125,30 +1109,20 @@ export class CloudView {
     this.settings.backgroundColor =
       value;
 
-    this.scene.background =
-      new THREE.Color(value);
+    this.scene.background.set(
+      value
+    );
   }
 
-  setCamera(
-    position,
-    target =
-      CONFIG.pointCloud
-        .cameras.target
-  ) {
+  setCamera(position) {
     this.camera.position.set(
-      position[0],
-      position[1],
-      position[2]
+      ...position
     );
 
     this.controls.target.set(
-      target[0],
-      target[1],
-      target[2]
-    );
-
-    this.camera.lookAt(
-      this.controls.target
+      ...CONFIG.pointCloud
+        .cameras
+        .target
     );
 
     this.controls.update();
@@ -1157,7 +1131,8 @@ export class CloudView {
   resetCamera() {
     this.setCamera(
       CONFIG.pointCloud
-        .cameras.default
+        .cameras
+        .default
     );
   }
 }

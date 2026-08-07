@@ -9,6 +9,10 @@ import {
 } from "./cloud-view.js";
 
 import {
+  UtLidarCloudView
+} from "./utlidar-cloud-view.js";
+
+import {
   ScanView
 } from "./scan-view.js";
 
@@ -20,27 +24,73 @@ import {
   DashboardUI
 } from "./ui.js";
 
+
 function startDashboard() {
   try {
+    const cloudConfig =
+      getViewConfig(
+        "cloudView"
+      );
+
+    const utlidarConfig =
+      getViewConfig(
+        "utlidarView"
+      );
+
+    const scanConfig =
+      getViewConfig(
+        "scanView"
+      );
+
+    const detectionConfig =
+      getViewConfig(
+        "drowView"
+      );
+
     const cloudView =
-      new CloudView();
+      cloudConfig?.enabled
+        ? new CloudView()
+        : null;
+
+    const utlidarView =
+      utlidarConfig?.enabled
+        ? new UtLidarCloudView()
+        : null;
 
     const scanView =
-      new ScanView();
-
-    const drowConfig =
-      getViewConfig("drowView");
+      scanConfig?.enabled
+        ? new ScanView()
+        : null;
 
     const detectionsView =
-      drowConfig?.enabled
+      detectionConfig?.enabled
         ? new DetectionsView(
             scanView
           )
         : null;
 
+    if (!cloudView) {
+      throw new Error(
+        "The Livox CloudView is required but was not created."
+      );
+    }
+
+    if (!utlidarView) {
+      throw new Error(
+        "The Unitree chin-LiDAR view is enabled but was not created."
+      );
+    }
+
+    if (!scanView) {
+      throw new Error(
+        "The LaserScan view is required but was not created."
+      );
+    }
+
     const dashboardUI =
       new DashboardUI({
         cloudView,
+        utlidarView,
         scanView,
         detectionsView,
 
@@ -56,6 +106,7 @@ function startDashboard() {
       "resize",
       () => {
         cloudView.resize();
+        utlidarView.resize();
         scanView.resize();
         detectionsView?.resize();
       }
@@ -63,9 +114,11 @@ function startDashboard() {
 
     window.unitreeDashboard = {
       cloudView,
+      utlidarView,
       scanView,
       detectionsView,
-      ui: dashboardUI
+      ui:
+        dashboardUI
     };
 
     console.info(
@@ -92,6 +145,7 @@ function startDashboard() {
     `;
   }
 }
+
 
 if (
   document.readyState ===

@@ -69,6 +69,7 @@ def load_configuration() -> dict[str, Any]:
 
     required_streams = (
         "cloud",
+        "utlidar",
         "scan",
         "drow3",
         "tracks",
@@ -106,31 +107,37 @@ class DashboardState:
 
         # Async events used to wake individual broadcast loops.
         self.cloud_event: Optional[asyncio.Event] = None
+        self.utlidar_event: Optional[asyncio.Event] = None
         self.scan_event: Optional[asyncio.Event] = None
         self.detection_event: Optional[asyncio.Event] = None
 
         # Connected browser clients per stream.
         self.cloud_clients: Set[web.WebSocketResponse] = set()
+        self.utlidar_clients: Set[web.WebSocketResponse] = set()
         self.scan_clients: Set[web.WebSocketResponse] = set()
         self.detection_clients: Set[web.WebSocketResponse] = set()
 
         # Locks protecting data shared between ROS and asyncio threads.
         self.cloud_lock = threading.Lock()
+        self.utlidar_lock = threading.Lock()
         self.scan_lock = threading.Lock()
         self.detection_lock = threading.Lock()
 
         # Latest-frame-only stream buffers.
         self.latest_cloud: Optional[bytes] = None
+        self.latest_utlidar_cloud: Optional[bytes] = None
         self.latest_scan: Optional[str] = None
         self.latest_detections: Optional[str] = None
 
         # Total number of ROS messages received.
         self.cloud_received_count = 0
+        self.utlidar_received_count = 0
         self.scan_received_count = 0
         self.detection_received_count = 0
 
         # Last ROS-message arrival time.
         self.cloud_last_received_monotonic: Optional[float] = None
+        self.utlidar_last_received_monotonic: Optional[float] = None
         self.scan_last_received_monotonic: Optional[float] = None
         self.detection_last_received_monotonic: Optional[float] = None
 
@@ -302,14 +309,17 @@ class DashboardRosNode(Node):
         stream_config = CONFIG["streams"]
 
         self.cloud_config = stream_config["cloud"]
+        self.utlidar_config = stream_config["utlidar"]
         self.scan_config = stream_config["scan"]
         self.detection_config = stream_config["drow3"]
 
         self.cloud_subscription = None
+        self.utlidar_subscription = None
         self.scan_subscription = None
         self.detection_subscription = None
 
         self.create_cloud_subscription()
+        self.create_utlidar_subscription()
         self.create_scan_subscription()
         self.create_detection_subscription()
 
@@ -352,6 +362,31 @@ class DashboardRosNode(Node):
 
         self.get_logger().info(
             f"Cloud subscription: {topic_name}"
+        )
+    
+    def create_utlidar_subscription(self) -> None:
+        if not self.utlidar_config.get("enabled", False):
+            self.get_logger().info(
+                "Unitree chin LiDAR stream is disabled "
+                "in dashboard_config.yaml"
+            )
+            return
+
+        topic_name = str(
+            self.utlidar_config["ros_topic"]
+        )
+
+        self.utlidar_subscription = self.create_subscription(
+            PointCloud2,
+            topic_name,
+            self.utlidar_callback,
+            self.create_sensor_qos(
+                self.utlidar_config
+            ),
+        )
+
+        self.get_logger().info(
+            f"Unitree chin LiDAR subscription: {topic_name}"
         )
 
     def create_scan_subscription(self) -> None:
@@ -433,6 +468,37 @@ class DashboardRosNode(Node):
             STATE.event_loop.call_soon_threadsafe(
                 STATE.cloud_event.set
             )
+
+    def utlidar_callback(
+        self,
+        message: PointCloud2,
+    ) -> None:
+        try:
+            encoded_cloud = point_cloud_to_z_up(
+                message
+            )
+        except Exception as error:
+            self.get_logger().error(
+                f"Unitree chin LiDAR conversion failed: {error}"
+            )
+            return
+
+        if encoded_cloud is None:
+            return
+
+        with STATE.utlidar_lock:
+            STATE.latest_utlidar_cloud = encoded_cloud
+            STATE.utlidar_received_count += 1
+            STATE.utlidar_last_received_monotonic = time.monotonic()
+
+        if (
+            STATE.event_loop is not None
+            and STATE.utlidar_event is not None
+            and STATE.utlidar_clients
+        ):
+            STATE.event_loop.call_soon_threadsafe(
+                STATE.utlidar_event.set
+            )            
 
     def scan_callback(
         self,
@@ -537,6 +603,15 @@ async def send_cloud_to_client(
     except Exception:
         STATE.cloud_clients.discard(websocket)
 
+async def send_utlidar_to_client(
+    websocket: web.WebSocketResponse,
+    payload: bytes,
+) -> None:
+    try:
+        await websocket.send_bytes(payload)
+    except Exception:
+        STATE.utlidar_clients.discard(websocket)
+
 
 async def send_scan_to_client(
     websocket: web.WebSocketResponse,
@@ -622,6 +697,65 @@ async def cloud_broadcast_loop(
 
         last_send_time = event_loop.time()
 
+async def utlidar_broadcast_loop(
+    application: web.Application,
+) -> None:
+    """Broadcast the newest Unitree chin-LiDAR cloud."""
+
+    del application
+
+    stream_config = CONFIG["streams"]["utlidar"]
+
+    maximum_fps = float(
+        stream_config.get(
+            "maximum_fps",
+            15.0,
+        )
+    )
+
+    if maximum_fps <= 0:
+        raise ValueError(
+            "Unitree chin LiDAR maximum_fps must be greater than zero."
+        )
+
+    minimum_period = 1.0 / maximum_fps
+    event_loop = asyncio.get_running_loop()
+    last_send_time = 0.0
+
+    assert STATE.utlidar_event is not None
+
+    while True:
+        await STATE.utlidar_event.wait()
+        STATE.utlidar_event.clear()
+
+        now = event_loop.time()
+        remaining = minimum_period - (now - last_send_time)
+
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
+        with STATE.utlidar_lock:
+            payload = STATE.latest_utlidar_cloud
+
+        if payload is None or not STATE.utlidar_clients:
+            continue
+
+        clients = tuple(
+            STATE.utlidar_clients
+        )
+
+        await asyncio.gather(
+            *(
+                send_utlidar_to_client(
+                    websocket,
+                    payload,
+                )
+                for websocket in clients
+            ),
+            return_exceptions=True,
+        )
+
+        last_send_time = event_loop.time()
 
 async def scan_broadcast_loop(
     application: web.Application,
@@ -791,6 +925,47 @@ async def cloud_websocket_handler(
     return websocket
 
 
+async def utlidar_websocket_handler(
+    request: web.Request,
+) -> web.WebSocketResponse:
+    websocket = web.WebSocketResponse(
+        heartbeat=20,
+        compress=False,
+        max_msg_size=0,
+    )
+
+    await websocket.prepare(request)
+
+    STATE.utlidar_clients.add(websocket)
+
+    remote = request.remote
+
+    print(
+        f"Unitree chin LiDAR client connected: {remote}; "
+        f"clients={len(STATE.utlidar_clients)}",
+        flush=True,
+    )
+
+    try:
+        async for message in websocket:
+            if message.type == WSMsgType.ERROR:
+                print(
+                    "Unitree chin LiDAR WebSocket error: "
+                    f"{websocket.exception()}",
+                    flush=True,
+                )
+                break
+    finally:
+        STATE.utlidar_clients.discard(websocket)
+
+        print(
+            f"Unitree chin LiDAR client disconnected: {remote}; "
+            f"clients={len(STATE.utlidar_clients)}",
+            flush=True,
+        )
+
+    return websocket
+
 async def scan_websocket_handler(
     request: web.Request,
 ) -> web.WebSocketResponse:
@@ -905,6 +1080,7 @@ async def api_config_handler(
     streams = CONFIG["streams"]
 
     cloud_config = streams["cloud"]
+    utlidar_config = streams["utlidar"]
     scan_config = streams["scan"]
     drow_config = streams["drow3"]
     tracks_config = streams["tracks"]
@@ -950,6 +1126,24 @@ async def api_config_handler(
                     "browserEndpoint": websocket_url_for_request(
                         request,
                         cloud_config["websocket_path"],
+                    ),
+                },
+            },
+
+            {
+                "id": "utlidarView",
+                "label": utlidar_config["label"],
+                "enabled": bool(
+                    utlidar_config["enabled"]
+                ),
+                "renderer": utlidar_config["renderer"],
+                "source": {
+                    "rosTopic": utlidar_config["ros_topic"],
+                    "rosType": utlidar_config["ros_type"],
+                    "transport": "binary-websocket",
+                    "browserEndpoint": websocket_url_for_request(
+                        request,
+                        utlidar_config["websocket_path"],
                     ),
                 },
             },
@@ -1181,6 +1375,20 @@ async def api_status_handler(
             ),
         },
 
+        "utlidar": {
+            "enabled": bool(
+                CONFIG["streams"]["utlidar"]["enabled"]
+            ),
+            "topic": CONFIG["streams"]["utlidar"]["ros_topic"],
+            "receivedFrames": STATE.utlidar_received_count,
+            "dataAgeMs": message_age_ms(
+                STATE.utlidar_last_received_monotonic
+            ),
+            "connectedClients": len(
+                STATE.utlidar_clients
+            ),
+        },
+
         "scan": {
             "enabled": bool(
                 CONFIG["streams"]["scan"]["enabled"]
@@ -1239,12 +1447,18 @@ async def application_startup(
     STATE.event_loop = asyncio.get_running_loop()
 
     STATE.cloud_event = asyncio.Event()
+    STATE.utlidar_event = asyncio.Event()
     STATE.scan_event = asyncio.Event()
     STATE.detection_event = asyncio.Event()
 
     if CONFIG["streams"]["cloud"].get("enabled", False):
         application["cloud_broadcast_task"] = asyncio.create_task(
             cloud_broadcast_loop(application)
+        )
+
+    if CONFIG["streams"]["utlidar"].get("enabled", False):
+        application["utlidar_broadcast_task"] = asyncio.create_task(
+            utlidar_broadcast_loop(application)
         )
 
     if CONFIG["streams"]["scan"].get("enabled", False):
@@ -1271,6 +1485,10 @@ async def close_websocket_clients() -> None:
         STATE.cloud_clients
     )
 
+    utlidar_clients = tuple(
+        STATE.utlidar_clients
+    )
+
     scan_clients = tuple(
         STATE.scan_clients
     )
@@ -1281,6 +1499,7 @@ async def close_websocket_clients() -> None:
 
     all_clients = (
         *cloud_clients,
+        *utlidar_clients,
         *scan_clients,
         *detection_clients,
     )
@@ -1297,6 +1516,7 @@ async def close_websocket_clients() -> None:
     )
 
     STATE.cloud_clients.clear()
+    STATE.utlidar_clients.clear()
     STATE.scan_clients.clear()
     STATE.detection_clients.clear()
 
@@ -1308,6 +1528,7 @@ async def application_cleanup(
 
     task_names = (
         "cloud_broadcast_task",
+        "utlidar_broadcast_task",
         "scan_broadcast_task",
         "detection_broadcast_task",
     )
@@ -1389,6 +1610,14 @@ def create_application() -> web.Application:
             cloud_websocket_handler,
         )
 
+    if CONFIG["streams"]["utlidar"].get("enabled", False):
+        application.router.add_get(
+            str(
+                CONFIG["streams"]["utlidar"]["websocket_path"]
+            ),
+            utlidar_websocket_handler,
+        )
+
     if CONFIG["streams"]["scan"].get("enabled", False):
         application.router.add_get(
             str(
@@ -1449,6 +1678,13 @@ def main() -> None:
         print(
             f"Cloud WebSocket: ws://{host}:{port}"
             f"{CONFIG['streams']['cloud']['websocket_path']}",
+            flush=True,
+        )
+
+    if CONFIG["streams"]["utlidar"].get("enabled", False):
+        print(
+            f"Unitree chin LiDAR WebSocket: ws://{host}:{port}"
+            f"{CONFIG['streams']['utlidar']['websocket_path']}",
             flush=True,
         )
 
