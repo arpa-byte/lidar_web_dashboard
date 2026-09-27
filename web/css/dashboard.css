@@ -398,6 +398,23 @@ select {
   overflow-wrap: anywhere;
 }
 
+.calibration-export {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 142px;
+  margin-top: 2px;
+  padding: 9px;
+  color: #bcefd9;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  outline: none;
+  resize: vertical;
+  background: #11171d;
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 /* ========================================================================= */
 /* Main area                                                                */
 /* ========================================================================= */

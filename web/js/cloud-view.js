@@ -230,6 +230,50 @@ export class CloudView {
       this.grid
     );
 
+    /*
+     * Three.js uses Y as the vertical axis in this viewer.
+     * Therefore this XZ plane represents corrected ROS Z = 0.
+     */
+    this.calibrationPlane =
+      new THREE.Mesh(
+        new THREE.PlaneGeometry(
+          20,
+          20
+        ),
+        new THREE.MeshBasicMaterial({
+          color: 0x2f7fd3,
+          transparent: true,
+          opacity: 0.16,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        })
+      );
+
+    this.calibrationPlane
+      .rotation
+      .x =
+      -Math.PI / 2;
+
+    /*
+     * Move it down very slightly to avoid flickering against GridHelper.
+     */
+    this.calibrationPlane
+      .position
+      .y =
+      -0.002;
+
+    this.calibrationPlane.visible =
+      Boolean(
+        CONFIG.mid360
+          ?.calibration
+          ?.ground_plane_visible
+        ?? true
+      );
+
+    this.scene.add(
+      this.calibrationPlane
+    );
+
     this.axes =
       new THREE.AxesHelper(1);
 
@@ -1127,6 +1171,18 @@ export class CloudView {
 
     this.controls.update();
   }
+
+  setCalibrationPlaneVisible(
+    visible
+  ) {
+    if (!this.calibrationPlane) {
+      return;
+    }
+
+    this.calibrationPlane.visible =
+      Boolean(visible);
+  }
+
 
   resetCamera() {
     this.setCamera(

@@ -22,16 +22,28 @@ streams:
     renderer: "pointcloud3d"
     websocket_path: "/ws/cloud"
 
+    # This only limits the browser stream. It does not change the
+    # MID-360 operating mode or the ROS driver point-cloud rate.
     maximum_fps: 15.0
-    qos_depth: 10
+    maximum_points: 15000
+    qos_depth: 1
+
+  imu:
+    enabled: true
+    label: "Livox MID-360 IMU"
+
+    ros_topic: "/livox/imu"
+    ros_type: "sensor_msgs/msg/Imu"
+
+    maximum_fps: 10.0
+    qos_depth: 5
 
   utlidar:
     enabled: true
     label: "Unitree Chin LiDAR"
 
-    # Normalized 3D cloud published by go2_lidar/lidar_node.
-    # For lidar:=go2, the source is /utlidar/cloud and the native
-    # frame remains utlidar_lidar.
+    # Project-normalized cloud published by go2_lidar/lidar_node.
+    # This source is available only while the LiDAR bringup is running.
     ros_topic: "/lidar/points"
     ros_type: "sensor_msgs/msg/PointCloud2"
 
@@ -40,6 +52,21 @@ streams:
 
     maximum_fps: 15.0
     qos_depth: 5
+
+  utlidar_raw:
+    enabled: true
+    label: "Unitree Raw Chin LiDAR"
+
+    # Native Unitree cloud. This is published independently of
+    # go2_follow_ball_bringup.
+    ros_topic: "/utlidar/cloud"
+    ros_type: "sensor_msgs/msg/PointCloud2"
+
+    renderer: "pointcloud3d"
+    websocket_path: "/ws/utlidar/raw"
+
+    maximum_fps: 15.0
+    qos_depth: 1
 
   scan:
     enabled: true
@@ -86,6 +113,31 @@ streams:
 
     renderer: "tf3d"
     websocket_path: "/ws/tf"
+
+mid360_calibration:
+  # Rotations use ROS axes:
+  # X = forward, Y = left, Z = up.
+  #
+  # Rotation order:
+  # Rz(yaw) * Ry(pitch) * Rx(roll)
+  roll_deg: 0.0
+  pitch_deg: 0.0
+  yaw_deg: 0.0
+
+  # When true, display the original cloud while retaining all
+  # correction and slice values.
+  raw_view_enabled: false
+
+  # Browser-side visual reference plane at corrected ROS Z = 0.
+  ground_plane_visible: true
+
+  # Remove corrected points below the Z = 0 reference plane.
+  hide_below_ground: false
+
+  # Additional lower/upper slice, applied after rotation.
+  slice_enabled: false
+  slice_min_z_m: -3.0
+  slice_max_z_m: 3.0
 
 point_cloud:
   defaults:

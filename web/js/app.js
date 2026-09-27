@@ -24,6 +24,10 @@ import {
   DashboardUI
 } from "./ui.js";
 
+import {
+  Mid360CalibrationController
+} from "./mid360-calibration.js";
+
 
 function startDashboard() {
   try {
@@ -87,6 +91,11 @@ function startDashboard() {
       );
     }
 
+    const mid360Calibration =
+      new Mid360CalibrationController(
+        cloudView
+      );
+
     const dashboardUI =
       new DashboardUI({
         cloudView,
@@ -96,6 +105,12 @@ function startDashboard() {
 
         onViewChanged:
           viewId => {
+            mid360Calibration
+              .setActive(
+                viewId ===
+                  "cloudView"
+              );
+
             console.info(
               `Active dashboard view: ${viewId}`
             );
@@ -117,6 +132,7 @@ function startDashboard() {
       utlidarView,
       scanView,
       detectionsView,
+      mid360Calibration,
       ui:
         dashboardUI
     };

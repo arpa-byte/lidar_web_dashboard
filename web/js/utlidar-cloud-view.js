@@ -21,6 +21,32 @@ export class UtLidarCloudView {
       );
     }
 
+    /*
+     * The backend keeps source as the default for backward compatibility,
+     * while sources contains every selectable Unitree point-cloud stream.
+     */
+    this.sources =
+      Array.isArray(
+        this.viewConfig.sources
+      ) &&
+      this.viewConfig.sources.length > 0
+        ? this.viewConfig.sources
+        : [
+            {
+              id: "default",
+              label:
+                this.viewConfig
+                  .source
+                  .rosTopic,
+              ...this.viewConfig.source
+            }
+          ];
+
+    this.activeSourceId =
+      this.sources[0].id;
+
+    this.client = null;
+
     this.container =
       document.getElementById(
         "utlidarRendererContainer"
@@ -248,9 +274,9 @@ export class UtLidarCloudView {
     );
 
     this.topicElement.textContent =
-      this.viewConfig
-        .source
-        .rosTopic;
+      this.getActiveSource()
+        ?.rosTopic ??
+      "—";
 
     this.frameElement.textContent =
       "utlidar_lidar";
@@ -263,12 +289,120 @@ export class UtLidarCloudView {
   }
 
   initializeConnection() {
-    this.client =
+    this.connectToSource(
+      this.getActiveSource()
+    );
+  }
+
+  getSources() {
+    return [
+      ...this.sources
+    ];
+  }
+
+  getActiveSourceId() {
+    return this.activeSourceId;
+  }
+
+  getActiveSource() {
+    return this.sources.find(
+      source =>
+        source.id ===
+        this.activeSourceId
+    ) ?? null;
+  }
+
+  setSource(sourceId) {
+    const source =
+      this.sources.find(
+        candidate =>
+          candidate.id === sourceId
+      );
+
+    if (!source) {
+      console.error(
+        `Unknown Unitree LiDAR source: ${sourceId}`
+      );
+      return;
+    }
+
+    if (
+      source.id ===
+      this.activeSourceId
+    ) {
+      return;
+    }
+
+    this.activeSourceId =
+      source.id;
+
+    this.connectToSource(
+      source
+    );
+  }
+
+  connectToSource(source) {
+    if (
+      !source?.browserEndpoint
+    ) {
+      throw new Error(
+        "Unitree LiDAR source has no WebSocket endpoint."
+      );
+    }
+
+    /*
+     * Stop the old source first. ReconnectingWebSocketClient.disconnect()
+     * sets its stopped flag, so the old endpoint cannot reconnect later.
+     */
+    const previousClient =
+      this.client;
+
+    this.client = null;
+
+    previousClient?.disconnect();
+
+    this.pendingFrame = null;
+    this.lastMessageTime = 0;
+    this.cloudFrameCounter = 0;
+
+    this.clearHistory();
+
+    this.pointCountElement.textContent =
+      "0";
+
+    this.cloudFpsElement.textContent =
+      "0.0";
+
+    this.dataAgeElement.textContent =
+      "—";
+
+    this.topicElement.textContent =
+      source.rosTopic ??
+      "—";
+
+    this.frameElement.textContent =
+      "utlidar_lidar";
+
+    this.setChipState(
+      this.bridgeChip,
+      "warning"
+    );
+
+    this.bridgeText.textContent =
+      "Connecting";
+
+    this.setChipState(
+      this.streamChip,
+      "warning"
+    );
+
+    this.streamText.textContent =
+      "Waiting";
+
+    const client =
       new ReconnectingWebSocketClient({
         url:
-          this.viewConfig
-            .source
-            .browserEndpoint,
+          source.browserEndpoint,
 
         reconnectDelayMs:
           CONFIG.timing
@@ -278,6 +412,12 @@ export class UtLidarCloudView {
           "arraybuffer",
 
         onOpen: () => {
+          if (
+            this.client !== client
+          ) {
+            return;
+          }
+
           this.setChipState(
             this.bridgeChip,
             "ok"
@@ -288,6 +428,12 @@ export class UtLidarCloudView {
         },
 
         onMessage: event => {
+          if (
+            this.client !== client
+          ) {
+            return;
+          }
+
           if (
             !(
               event.data
@@ -307,6 +453,12 @@ export class UtLidarCloudView {
         },
 
         onError: () => {
+          if (
+            this.client !== client
+          ) {
+            return;
+          }
+
           this.setChipState(
             this.bridgeChip,
             "error"
@@ -317,6 +469,12 @@ export class UtLidarCloudView {
         },
 
         onClose: () => {
+          if (
+            this.client !== client
+          ) {
+            return;
+          }
+
           this.setChipState(
             this.bridgeChip,
             "error"
@@ -326,6 +484,9 @@ export class UtLidarCloudView {
             "Offline";
         }
       });
+
+    this.client =
+      client;
 
     this.client.connect();
   }
@@ -875,7 +1036,10 @@ export class UtLidarCloudView {
       this.lastCloudFpsTime = now;
     }
 
-    if (!this.client.isOpen()) {
+    if (
+      !this.client ||
+      !this.client.isOpen()
+    ) {
       this.setChipState(
         this.streamChip,
         "error"

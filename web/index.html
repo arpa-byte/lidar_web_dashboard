@@ -63,6 +63,15 @@
         </div>
 
         <div
+          id="mid360ImuChip"
+          class="status-chip warning"
+        >
+          <span class="status-dot"></span>
+          <span class="status-label">MID IMU</span>
+          <span id="mid360ImuChipText">Waiting</span>
+        </div>
+
+        <div
           id="utlidarBridgeChip"
           class="status-chip warning"
         >
@@ -127,6 +136,22 @@
         <h2 id="pointCloudControlsTitle">
           Point cloud — Livox MID360
         </h2>
+
+        <div
+          id="utlidarSourceRow"
+          class="control-row hidden"
+        >
+          <label
+            class="control-label"
+            for="utlidarSource"
+          >
+            <span>Chin LiDAR source</span>
+          </label>
+
+          <select id="utlidarSource">
+            <!-- Options are populated from /api/config by ui.js -->
+          </select>
+        </div>
 
         <div class="control-row">
           <label
@@ -265,6 +290,240 @@
             type="checkbox"
             checked
           >
+        </div>
+      </section>
+
+      <section
+        id="mid360CalibrationPanel"
+        class="panel-section"
+      >
+        <h2>MID-360 calibration</h2>
+
+        <div class="checkbox-row">
+          <label for="mid360RawViewEnabled">
+            Show raw point cloud
+          </label>
+
+          <input
+            id="mid360RawViewEnabled"
+            type="checkbox"
+          >
+        </div>
+
+        <div class="checkbox-row">
+          <label for="mid360GroundPlaneVisible">
+            Show ground reference plane
+          </label>
+
+          <input
+            id="mid360GroundPlaneVisible"
+            type="checkbox"
+            checked
+          >
+        </div>
+
+        <div class="checkbox-row">
+          <label for="mid360HideBelowGround">
+            Hide points below plane
+          </label>
+
+          <input
+            id="mid360HideBelowGround"
+            type="checkbox"
+          >
+        </div>
+
+        <div class="note">
+          The reference plane is corrected ROS Z = 0.
+          Raw view bypasses correction and filtering without deleting
+          the saved calibration values.
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="mid360Roll"
+          >
+            <span>Roll correction — X</span>
+            <span
+              id="mid360RollValue"
+              class="control-value"
+            >
+              0.0°
+            </span>
+          </label>
+
+          <input
+            id="mid360Roll"
+            type="range"
+            min="-45"
+            max="45"
+            step="0.1"
+            value="0"
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="mid360Pitch"
+          >
+            <span>Pitch correction — Y</span>
+            <span
+              id="mid360PitchValue"
+              class="control-value"
+            >
+              0.0°
+            </span>
+          </label>
+
+          <input
+            id="mid360Pitch"
+            type="range"
+            min="-45"
+            max="45"
+            step="0.1"
+            value="0"
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="mid360Yaw"
+          >
+            <span>Yaw correction — Z</span>
+            <span
+              id="mid360YawValue"
+              class="control-value"
+            >
+              0.0°
+            </span>
+          </label>
+
+          <input
+            id="mid360Yaw"
+            type="range"
+            min="-180"
+            max="180"
+            step="0.1"
+            value="0"
+          >
+        </div>
+
+        <div class="checkbox-row">
+          <label for="mid360SliceEnabled">
+            Enable corrected-height slice
+          </label>
+
+          <input
+            id="mid360SliceEnabled"
+            type="checkbox"
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="mid360SliceMinimum"
+          >
+            <span>Bottom Z</span>
+            <span
+              id="mid360SliceMinimumValue"
+              class="control-value"
+            >
+              -3.00 m
+            </span>
+          </label>
+
+          <input
+            id="mid360SliceMinimum"
+            type="range"
+            min="-3"
+            max="3"
+            step="0.01"
+            value="-3"
+          >
+        </div>
+
+        <div class="control-row">
+          <label
+            class="control-label"
+            for="mid360SliceMaximum"
+          >
+            <span>Top Z</span>
+            <span
+              id="mid360SliceMaximumValue"
+              class="control-value"
+            >
+              3.00 m
+            </span>
+          </label>
+
+          <input
+            id="mid360SliceMaximum"
+            type="range"
+            min="-3"
+            max="3"
+            step="0.01"
+            value="3"
+          >
+        </div>
+
+        <button
+          id="mid360UseImuButton"
+          class="action-button"
+          type="button"
+        >
+          Seed correction from IMU
+        </button>
+
+        <button
+          id="mid360ResetButton"
+          class="action-button"
+          type="button"
+        >
+          Reset correction and slice
+        </button>
+
+        <div
+          id="mid360CalibrationStatus"
+          class="note"
+        >
+          Waiting for calibration server
+        </div>
+
+        <label
+          class="control-label"
+          for="mid360CalibrationExport"
+        >
+          <span>Copy calibration YAML</span>
+        </label>
+
+        <textarea
+          id="mid360CalibrationExport"
+          class="calibration-export"
+          rows="8"
+          readonly
+          spellcheck="false"
+        ></textarea>
+
+        <button
+          id="mid360CopyCalibrationButton"
+          class="action-button"
+          type="button"
+        >
+          Copy calibration YAML
+        </button>
+
+        <div class="note">
+          X = roll, Y = pitch, Z = yaw. The export updates only after
+          the server accepts the current values.
+        </div>
+
+        <div class="note">
+          Processing order: rotation → below-plane rejection → height
+          slice → browser sampling. Raw view bypasses the first three.
         </div>
       </section>
 
@@ -560,8 +819,13 @@
         </div>
 
         <div class="note">
-          Unitree chin LiDAR:
-          <span id="utlidarWebSocketUrl">—</span>
+          Chin LiDAR /lidar/points:
+          <span id="utlidarPointsWebSocketUrl">—</span>
+        </div>
+
+        <div class="note">
+          Chin LiDAR /utlidar/cloud:
+          <span id="utlidarRawWebSocketUrl">—</span>
         </div>
 
         <div class="note">
@@ -626,6 +890,36 @@
             <span>Colour</span>
             <span id="colorModeMetric">Solid</span>
           </div>
+
+          <div class="metric-row">
+            <span>IMU roll</span>
+            <span id="mid360ImuRoll">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>IMU pitch</span>
+            <span id="mid360ImuPitch">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>IMU yaw</span>
+            <span id="mid360ImuYaw">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>IMU source</span>
+            <span id="mid360ImuSource">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Gyro XYZ</span>
+            <span id="mid360ImuGyro">—</span>
+          </div>
+
+          <div class="metric-row">
+            <span>Accel XYZ</span>
+            <span id="mid360ImuAcceleration">—</span>
+          </div>
         </div>
 
         <div id="cloudHelp">
@@ -642,7 +936,7 @@
         <div id="utlidarMetrics">
           <div class="metric-row">
             <span>Topic</span>
-            <span id="utlidarTopic">/utlidar/cloud</span>
+            <span id="utlidarTopic">/lidar/points</span>
           </div>
 
           <div class="metric-row">

@@ -65,6 +65,11 @@ export class DashboardUI {
         "cloudControlsPanel"
       );
 
+    this.utlidarSourceRow =
+      document.getElementById(
+        "utlidarSourceRow"
+      );
+
     this.sceneControlsPanel =
       document.getElementById(
         "sceneControlsPanel"
@@ -153,9 +158,14 @@ export class DashboardUI {
         "cloudWebSocketUrl"
       );
 
-    const utlidarUrlElement =
+    const utlidarPointsUrlElement =
       document.getElementById(
-        "utlidarWebSocketUrl"
+        "utlidarPointsWebSocketUrl"
+      );
+
+    const utlidarRawUrlElement =
+      document.getElementById(
+        "utlidarRawWebSocketUrl"
       );
 
     const scanUrlElement =
@@ -176,13 +186,37 @@ export class DashboardUI {
         "Not configured";
     }
 
-    if (utlidarUrlElement) {
-      utlidarUrlElement.textContent =
+    const utlidarSources =
+      utlidarConfig?.sources ?? [];
+
+    const utlidarPointsSource =
+      utlidarSources.find(
+        source =>
+          source.id === "points"
+      );
+
+    const utlidarRawSource =
+      utlidarSources.find(
+        source =>
+          source.id === "raw"
+      );
+
+    if (utlidarPointsUrlElement) {
+      utlidarPointsUrlElement.textContent =
+        utlidarPointsSource
+          ?.browserEndpoint ??
         utlidarConfig
           ?.source
           ?.browserEndpoint ??
         "Not configured";
-    }    
+    }
+
+    if (utlidarRawUrlElement) {
+      utlidarRawUrlElement.textContent =
+        utlidarRawSource
+          ?.browserEndpoint ??
+        "Not configured";
+    }
 
 
     if (scanUrlElement) {
@@ -410,6 +444,13 @@ export class DashboardUI {
         !pointCloudActive
       );
 
+    this.utlidarSourceRow
+      ?.classList
+      .toggle(
+        "hidden",
+        !utlidarActive
+      );
+
     this.sceneControlsPanel
       ?.classList
       .toggle(
@@ -529,6 +570,21 @@ export class DashboardUI {
       document.getElementById(
         "pointCloudControlsTitle"
       );
+
+    const utlidarSourceSelect =
+      document.getElementById(
+        "utlidarSource"
+      );
+
+    if (
+      this.activeViewId ===
+      "utlidarView" &&
+      utlidarSourceSelect
+    ) {
+      utlidarSourceSelect.value =
+        this.utlidarView
+          .getActiveSourceId();
+    }
 
     pointSizeInput.value =
       String(
@@ -652,6 +708,11 @@ export class DashboardUI {
   // =========================================================================
 
   initializeCloudControls() {
+    const utlidarSourceSelect =
+      document.getElementById(
+        "utlidarSource"
+      );
+
     const pointSizeInput =
       document.getElementById(
         "pointSize"
@@ -716,6 +777,49 @@ export class DashboardUI {
       document.getElementById(
         "backgroundColor"
       );
+
+    if (utlidarSourceSelect) {
+      utlidarSourceSelect
+        .replaceChildren();
+
+      for (
+        const source
+        of this.utlidarView
+          .getSources()
+      ) {
+        const option =
+          document.createElement(
+            "option"
+          );
+
+        option.value =
+          source.id;
+
+        option.textContent =
+          source.label ??
+          source.rosTopic ??
+          source.id;
+
+        utlidarSourceSelect
+          .appendChild(option);
+      }
+
+      utlidarSourceSelect.value =
+        this.utlidarView
+          .getActiveSourceId();
+
+      utlidarSourceSelect
+        .addEventListener(
+          "change",
+          () => {
+            this.utlidarView
+              .setSource(
+                utlidarSourceSelect
+                  .value
+              );
+          }
+        );
+    }
 
     const defaults =
       CONFIG.pointCloud.defaults;

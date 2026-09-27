@@ -24,7 +24,7 @@ from rclpy.qos import (
     QoSProfile,
     QoSReliabilityPolicy,
 )
-from sensor_msgs.msg import LaserScan, PointCloud2
+from sensor_msgs.msg import Imu, LaserScan, PointCloud2
 
 
 # =============================================================================
@@ -59,6 +59,7 @@ def load_configuration() -> dict[str, Any]:
         "point_cloud",
         "laser_scan",
         "detections",
+        "mid360_calibration",
     )
 
     for section_name in required_sections:
@@ -69,7 +70,9 @@ def load_configuration() -> dict[str, Any]:
 
     required_streams = (
         "cloud",
+        "imu",
         "utlidar",
+        "utlidar_raw",
         "scan",
         "drow3",
         "tracks",
@@ -108,38 +111,89 @@ class DashboardState:
         # Async events used to wake individual broadcast loops.
         self.cloud_event: Optional[asyncio.Event] = None
         self.utlidar_event: Optional[asyncio.Event] = None
+        self.utlidar_raw_event: Optional[asyncio.Event] = None
         self.scan_event: Optional[asyncio.Event] = None
         self.detection_event: Optional[asyncio.Event] = None
+        # IMU is returned through /api/status, so it does not require
+        # another high-frequency WebSocket broadcast loop.
 
         # Connected browser clients per stream.
         self.cloud_clients: Set[web.WebSocketResponse] = set()
         self.utlidar_clients: Set[web.WebSocketResponse] = set()
+        self.utlidar_raw_clients: Set[web.WebSocketResponse] = set()
         self.scan_clients: Set[web.WebSocketResponse] = set()
         self.detection_clients: Set[web.WebSocketResponse] = set()
 
         # Locks protecting data shared between ROS and asyncio threads.
         self.cloud_lock = threading.Lock()
         self.utlidar_lock = threading.Lock()
+        self.utlidar_raw_lock = threading.Lock()
         self.scan_lock = threading.Lock()
         self.detection_lock = threading.Lock()
+        self.imu_lock = threading.Lock()
+        self.calibration_lock = threading.Lock()
 
         # Latest-frame-only stream buffers.
         self.latest_cloud: Optional[bytes] = None
         self.latest_utlidar_cloud: Optional[bytes] = None
+        self.latest_utlidar_raw_cloud: Optional[bytes] = None
         self.latest_scan: Optional[str] = None
         self.latest_detections: Optional[str] = None
+        self.latest_imu: Optional[dict[str, Any]] = None
+
+        calibration_config = CONFIG["mid360_calibration"]
+
+        self.mid360_calibration: dict[str, Any] = {
+            "roll_deg": float(
+                calibration_config["roll_deg"]
+            ),
+            "pitch_deg": float(
+                calibration_config["pitch_deg"]
+            ),
+            "yaw_deg": float(
+                calibration_config["yaw_deg"]
+            ),
+            "slice_enabled": bool(
+                calibration_config["slice_enabled"]
+            ),
+            "raw_view_enabled": bool(
+                calibration_config["raw_view_enabled"]
+            ),
+            "ground_plane_visible": bool(
+                calibration_config["ground_plane_visible"]
+            ),
+            "hide_below_ground": bool(
+                calibration_config["hide_below_ground"]
+            ),
+            "slice_min_z_m": float(
+                calibration_config["slice_min_z_m"]
+            ),
+            "slice_max_z_m": float(
+                calibration_config["slice_max_z_m"]
+            ),
+            "maximum_points": int(
+                CONFIG["streams"]["cloud"].get(
+                    "maximum_points",
+                    15000,
+                )
+            ),
+        }
 
         # Total number of ROS messages received.
         self.cloud_received_count = 0
         self.utlidar_received_count = 0
+        self.utlidar_raw_received_count = 0
         self.scan_received_count = 0
         self.detection_received_count = 0
+        self.imu_received_count = 0
 
         # Last ROS-message arrival time.
         self.cloud_last_received_monotonic: Optional[float] = None
         self.utlidar_last_received_monotonic: Optional[float] = None
+        self.utlidar_raw_last_received_monotonic: Optional[float] = None
         self.scan_last_received_monotonic: Optional[float] = None
         self.detection_last_received_monotonic: Optional[float] = None
+        self.imu_last_received_monotonic: Optional[float] = None
 
         self.ros_thread: Optional[threading.Thread] = None
         self.ros_node: Optional["DashboardRosNode"] = None
@@ -148,17 +202,39 @@ class DashboardState:
 STATE = DashboardState()
 
 
+def mid360_calibration_snapshot() -> dict[str, Any]:
+    """Return a thread-safe copy of the current MID-360 calibration."""
+
+    with STATE.calibration_lock:
+        return dict(
+            STATE.mid360_calibration
+        )
+
 # =============================================================================
 # ROS message conversion
 # =============================================================================
 
 def point_cloud_to_z_up(
     message: PointCloud2,
+    calibration: Optional[dict[str, Any]] = None,
 ) -> Optional[bytes]:
     """
     Convert PointCloud2 XYZ fields to packed viewer XYZ float32 data.
 
+    If calibration is supplied, correction is performed in ROS axes:
+
+        X = forward
+        Y = left
+        Z = up
+
+    Rotation order:
+
+        Rz(yaw) * Ry(pitch) * Rx(roll)
+
+    The height slice is applied after rotation.
+
     Viewer coordinates:
+
         ROS x  -> viewer x
         ROS z  -> viewer y
         ROS -y -> viewer z
@@ -188,17 +264,269 @@ def point_cloud_to_z_up(
         dtype=np.float32,
     )
 
+    ros_points = np.column_stack(
+        (x, y, z)
+    ).astype(
+        np.float32,
+        copy=False,
+    )
+
+    if calibration is not None:
+        raw_view_enabled = bool(
+            calibration["raw_view_enabled"]
+        )
+
+        if not raw_view_enabled:
+            roll = math.radians(
+                float(calibration["roll_deg"])
+            )
+
+            pitch = math.radians(
+                float(calibration["pitch_deg"])
+            )
+
+            yaw = math.radians(
+                float(calibration["yaw_deg"])
+            )
+
+            cr = math.cos(roll)
+            sr = math.sin(roll)
+            cp = math.cos(pitch)
+            sp = math.sin(pitch)
+            cy = math.cos(yaw)
+            sy = math.sin(yaw)
+
+            rotation = np.array(
+                [
+                    [
+                        cy * cp,
+                        cy * sp * sr - sy * cr,
+                        cy * sp * cr + sy * sr,
+                    ],
+                    [
+                        sy * cp,
+                        sy * sp * sr + cy * cr,
+                        sy * sp * cr - cy * sr,
+                    ],
+                    [
+                        -sp,
+                        cp * sr,
+                        cp * cr,
+                    ],
+                ],
+                dtype=np.float32,
+            )
+
+            ros_points = (
+                ros_points @ rotation.T
+            )
+
+            if bool(
+                calibration["hide_below_ground"]
+            ):
+                ros_points = ros_points[
+                    ros_points[:, 2] >= 0.0
+                ]
+
+            if bool(
+                calibration["slice_enabled"]
+            ):
+                minimum_z = float(
+                    calibration["slice_min_z_m"]
+                )
+
+                maximum_z = float(
+                    calibration["slice_max_z_m"]
+                )
+
+                height_mask = (
+                    (ros_points[:, 2] >= minimum_z)
+                    & (ros_points[:, 2] <= maximum_z)
+                )
+
+                ros_points = ros_points[
+                    height_mask
+                ]
+
+        maximum_points = int(
+            calibration["maximum_points"]
+        )
+
+        point_count = ros_points.shape[0]
+
+        if (
+            maximum_points > 0
+            and point_count > maximum_points
+        ):
+            sample_indices = np.linspace(
+                0,
+                point_count - 1,
+                maximum_points,
+                dtype=np.int64,
+            )
+
+            ros_points = ros_points[
+                sample_indices
+            ]
+
+    if ros_points.shape[0] == 0:
+        return None
+
     output = np.empty(
-        (x.shape[0], 3),
+        (ros_points.shape[0], 3),
         dtype=np.float32,
     )
 
-    output[:, 0] = x
-    output[:, 1] = z
-    output[:, 2] = -y
+    output[:, 0] = ros_points[:, 0]
+    output[:, 1] = ros_points[:, 2]
+    output[:, 2] = -ros_points[:, 1]
 
     return output.tobytes()
 
+
+
+
+def imu_to_dictionary(
+    message: Imu,
+    topic_name: str,
+) -> dict[str, Any]:
+    """
+    Convert a sensor_msgs/Imu message to browser-ready values.
+
+    If the driver supplies a valid orientation quaternion, all three Euler
+    angles are displayed. Otherwise roll and pitch are estimated from gravity.
+    A raw accelerometer cannot determine absolute yaw.
+    """
+
+    acceleration_x = float(
+        message.linear_acceleration.x
+    )
+    acceleration_y = float(
+        message.linear_acceleration.y
+    )
+    acceleration_z = float(
+        message.linear_acceleration.z
+    )
+
+    quaternion_x = float(
+        message.orientation.x
+    )
+    quaternion_y = float(
+        message.orientation.y
+    )
+    quaternion_z = float(
+        message.orientation.z
+    )
+    quaternion_w = float(
+        message.orientation.w
+    )
+
+    quaternion_norm = math.sqrt(
+        quaternion_x * quaternion_x
+        + quaternion_y * quaternion_y
+        + quaternion_z * quaternion_z
+        + quaternion_w * quaternion_w
+    )
+
+    orientation_available = (
+        message.orientation_covariance[0] >= 0.0
+        and quaternion_norm > 0.5
+    )
+
+    yaw_deg: Optional[float]
+
+    if orientation_available:
+        quaternion_x /= quaternion_norm
+        quaternion_y /= quaternion_norm
+        quaternion_z /= quaternion_norm
+        quaternion_w /= quaternion_norm
+
+        roll = math.atan2(
+            2.0 * (
+                quaternion_w * quaternion_x
+                + quaternion_y * quaternion_z
+            ),
+            1.0 - 2.0 * (
+                quaternion_x * quaternion_x
+                + quaternion_y * quaternion_y
+            ),
+        )
+
+        pitch_term = 2.0 * (
+            quaternion_w * quaternion_y
+            - quaternion_z * quaternion_x
+        )
+
+        pitch = math.asin(
+            max(
+                -1.0,
+                min(
+                    1.0,
+                    pitch_term,
+                ),
+            )
+        )
+
+        yaw = math.atan2(
+            2.0 * (
+                quaternion_w * quaternion_z
+                + quaternion_x * quaternion_y
+            ),
+            1.0 - 2.0 * (
+                quaternion_y * quaternion_y
+                + quaternion_z * quaternion_z
+            ),
+        )
+
+        roll_deg = math.degrees(roll)
+        pitch_deg = math.degrees(pitch)
+        yaw_deg = math.degrees(yaw)
+        orientation_source = "quaternion"
+    else:
+        roll_deg = math.degrees(
+            math.atan2(
+                acceleration_y,
+                acceleration_z,
+            )
+        )
+
+        pitch_deg = math.degrees(
+            math.atan2(
+                -acceleration_x,
+                math.sqrt(
+                    acceleration_y * acceleration_y
+                    + acceleration_z * acceleration_z
+                ),
+            )
+        )
+
+        yaw_deg = None
+        orientation_source = "accelerometer"
+
+    return {
+        "topic": topic_name,
+        "frame_id": message.header.frame_id,
+        "stamp": {
+            "sec": int(message.header.stamp.sec),
+            "nanosec": int(message.header.stamp.nanosec),
+        },
+        "orientation": {
+            "roll_deg": roll_deg,
+            "pitch_deg": pitch_deg,
+            "yaw_deg": yaw_deg,
+            "source": orientation_source,
+        },
+        "angular_velocity_rad_s": {
+            "x": float(message.angular_velocity.x),
+            "y": float(message.angular_velocity.y),
+            "z": float(message.angular_velocity.z),
+        },
+        "linear_acceleration_m_s2": {
+            "x": acceleration_x,
+            "y": acceleration_y,
+            "z": acceleration_z,
+        },
+    }
 
 def laser_scan_to_json(
     message: LaserScan,
@@ -309,17 +637,25 @@ class DashboardRosNode(Node):
         stream_config = CONFIG["streams"]
 
         self.cloud_config = stream_config["cloud"]
+        self.imu_config = stream_config["imu"]
         self.utlidar_config = stream_config["utlidar"]
+        self.utlidar_raw_config = stream_config["utlidar_raw"]
         self.scan_config = stream_config["scan"]
         self.detection_config = stream_config["drow3"]
 
         self.cloud_subscription = None
+        self.imu_subscription = None
         self.utlidar_subscription = None
+        self.utlidar_raw_subscription = None
         self.scan_subscription = None
         self.detection_subscription = None
+        self.cloud_last_processed_monotonic = 0.0
+        self.imu_last_processed_monotonic = 0.0
 
         self.create_cloud_subscription()
+        self.create_imu_subscription()
         self.create_utlidar_subscription()
+        self.create_utlidar_raw_subscription()
         self.create_scan_subscription()
         self.create_detection_subscription()
 
@@ -363,6 +699,31 @@ class DashboardRosNode(Node):
         self.get_logger().info(
             f"Cloud subscription: {topic_name}"
         )
+
+    def create_imu_subscription(self) -> None:
+        if not self.imu_config.get("enabled", False):
+            self.get_logger().info(
+                "MID-360 IMU is disabled in dashboard_config.yaml"
+            )
+            return
+
+        topic_name = str(
+            self.imu_config["ros_topic"]
+        )
+
+        self.imu_subscription = self.create_subscription(
+            Imu,
+            topic_name,
+            self.imu_callback,
+            self.create_sensor_qos(
+                self.imu_config
+            ),
+        )
+
+        self.get_logger().info(
+            f"MID-360 IMU subscription: {topic_name}"
+        )
+
     
     def create_utlidar_subscription(self) -> None:
         if not self.utlidar_config.get("enabled", False):
@@ -387,6 +748,31 @@ class DashboardRosNode(Node):
 
         self.get_logger().info(
             f"Unitree chin LiDAR subscription: {topic_name}"
+        )
+
+    def create_utlidar_raw_subscription(self) -> None:
+        if not self.utlidar_raw_config.get("enabled", False):
+            self.get_logger().info(
+                "Unitree raw chin LiDAR stream is disabled "
+                "in dashboard_config.yaml"
+            )
+            return
+
+        topic_name = str(
+            self.utlidar_raw_config["ros_topic"]
+        )
+
+        self.utlidar_raw_subscription = self.create_subscription(
+            PointCloud2,
+            topic_name,
+            self.utlidar_raw_callback,
+            self.create_sensor_qos(
+                self.utlidar_raw_config
+            ),
+        )
+
+        self.get_logger().info(
+            f"Unitree raw chin LiDAR subscription: {topic_name}"
         )
 
     def create_scan_subscription(self) -> None:
@@ -442,13 +828,45 @@ class DashboardRosNode(Node):
         self,
         message: PointCloud2,
     ) -> None:
+        now = time.monotonic()
+
+        with STATE.cloud_lock:
+            STATE.cloud_received_count += 1
+            STATE.cloud_last_received_monotonic = now
+
+        # Do not unpack and transform large clouds when no browser is
+        # consuming the MID-360 stream.
+        if not STATE.cloud_clients:
+            return
+
+        maximum_fps = float(
+            self.cloud_config.get(
+                "maximum_fps",
+                5.0,
+            )
+        )
+
+        minimum_period = (
+            1.0 / maximum_fps
+        )
+
+        if (
+            now
+            - self.cloud_last_processed_monotonic
+            < minimum_period
+        ):
+            return
+
+        self.cloud_last_processed_monotonic = now
+
         try:
             encoded_cloud = point_cloud_to_z_up(
-                message
+                message,
+                mid360_calibration_snapshot(),
             )
         except Exception as error:
             self.get_logger().error(
-                f"PointCloud conversion failed: {error}"
+                f"MID-360 PointCloud conversion failed: {error}"
             )
             return
 
@@ -457,8 +875,6 @@ class DashboardRosNode(Node):
 
         with STATE.cloud_lock:
             STATE.latest_cloud = encoded_cloud
-            STATE.cloud_received_count += 1
-            STATE.cloud_last_received_monotonic = time.monotonic()
 
         if (
             STATE.event_loop is not None
@@ -468,6 +884,50 @@ class DashboardRosNode(Node):
             STATE.event_loop.call_soon_threadsafe(
                 STATE.cloud_event.set
             )
+
+    def imu_callback(
+        self,
+        message: Imu,
+    ) -> None:
+        now = time.monotonic()
+
+        with STATE.imu_lock:
+            STATE.imu_received_count += 1
+            STATE.imu_last_received_monotonic = now
+
+        maximum_fps = float(
+            self.imu_config.get(
+                "maximum_fps",
+                10.0,
+            )
+        )
+
+        minimum_period = (
+            1.0 / maximum_fps
+        )
+
+        if (
+            now
+            - self.imu_last_processed_monotonic
+            < minimum_period
+        ):
+            return
+
+        self.imu_last_processed_monotonic = now
+
+        try:
+            imu_sample = imu_to_dictionary(
+                message,
+                str(self.imu_config["ros_topic"]),
+            )
+        except Exception as error:
+            self.get_logger().error(
+                f"MID-360 IMU conversion failed: {error}"
+            )
+            return
+
+        with STATE.imu_lock:
+            STATE.latest_imu = imu_sample
 
     def utlidar_callback(
         self,
@@ -498,7 +958,38 @@ class DashboardRosNode(Node):
         ):
             STATE.event_loop.call_soon_threadsafe(
                 STATE.utlidar_event.set
-            )            
+            )
+
+    def utlidar_raw_callback(
+        self,
+        message: PointCloud2,
+    ) -> None:
+        try:
+            encoded_cloud = point_cloud_to_z_up(
+                message
+            )
+        except Exception as error:
+            self.get_logger().error(
+                f"Unitree raw chin LiDAR conversion failed: {error}"
+            )
+            return
+
+        if encoded_cloud is None:
+            return
+
+        with STATE.utlidar_raw_lock:
+            STATE.latest_utlidar_raw_cloud = encoded_cloud
+            STATE.utlidar_raw_received_count += 1
+            STATE.utlidar_raw_last_received_monotonic = time.monotonic()
+
+        if (
+            STATE.event_loop is not None
+            and STATE.utlidar_raw_event is not None
+            and STATE.utlidar_raw_clients
+        ):
+            STATE.event_loop.call_soon_threadsafe(
+                STATE.utlidar_raw_event.set
+            )
 
     def scan_callback(
         self,
@@ -611,6 +1102,16 @@ async def send_utlidar_to_client(
         await websocket.send_bytes(payload)
     except Exception:
         STATE.utlidar_clients.discard(websocket)
+
+
+async def send_utlidar_raw_to_client(
+    websocket: web.WebSocketResponse,
+    payload: bytes,
+) -> None:
+    try:
+        await websocket.send_bytes(payload)
+    except Exception:
+        STATE.utlidar_raw_clients.discard(websocket)
 
 
 async def send_scan_to_client(
@@ -756,6 +1257,68 @@ async def utlidar_broadcast_loop(
         )
 
         last_send_time = event_loop.time()
+
+
+async def utlidar_raw_broadcast_loop(
+    application: web.Application,
+) -> None:
+    """Broadcast the newest raw Unitree chin-LiDAR cloud."""
+
+    del application
+
+    stream_config = CONFIG["streams"]["utlidar_raw"]
+
+    maximum_fps = float(
+        stream_config.get(
+            "maximum_fps",
+            15.0,
+        )
+    )
+
+    if maximum_fps <= 0:
+        raise ValueError(
+            "Unitree raw chin LiDAR maximum_fps must be greater than zero."
+        )
+
+    minimum_period = 1.0 / maximum_fps
+    event_loop = asyncio.get_running_loop()
+    last_send_time = 0.0
+
+    assert STATE.utlidar_raw_event is not None
+
+    while True:
+        await STATE.utlidar_raw_event.wait()
+        STATE.utlidar_raw_event.clear()
+
+        now = event_loop.time()
+        remaining = minimum_period - (now - last_send_time)
+
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
+        with STATE.utlidar_raw_lock:
+            payload = STATE.latest_utlidar_raw_cloud
+
+        if payload is None or not STATE.utlidar_raw_clients:
+            continue
+
+        clients = tuple(
+            STATE.utlidar_raw_clients
+        )
+
+        await asyncio.gather(
+            *(
+                send_utlidar_raw_to_client(
+                    websocket,
+                    payload,
+                )
+                for websocket in clients
+            ),
+            return_exceptions=True,
+        )
+
+        last_send_time = event_loop.time()
+
 
 async def scan_broadcast_loop(
     application: web.Application,
@@ -966,6 +1529,49 @@ async def utlidar_websocket_handler(
 
     return websocket
 
+
+async def utlidar_raw_websocket_handler(
+    request: web.Request,
+) -> web.WebSocketResponse:
+    websocket = web.WebSocketResponse(
+        heartbeat=20,
+        compress=False,
+        max_msg_size=0,
+    )
+
+    await websocket.prepare(request)
+
+    STATE.utlidar_raw_clients.add(websocket)
+
+    remote = request.remote
+
+    print(
+        f"Unitree raw chin LiDAR client connected: {remote}; "
+        f"clients={len(STATE.utlidar_raw_clients)}",
+        flush=True,
+    )
+
+    try:
+        async for message in websocket:
+            if message.type == WSMsgType.ERROR:
+                print(
+                    "Unitree raw chin LiDAR WebSocket error: "
+                    f"{websocket.exception()}",
+                    flush=True,
+                )
+                break
+    finally:
+        STATE.utlidar_raw_clients.discard(websocket)
+
+        print(
+            f"Unitree raw chin LiDAR client disconnected: {remote}; "
+            f"clients={len(STATE.utlidar_raw_clients)}",
+            flush=True,
+        )
+
+    return websocket
+
+
 async def scan_websocket_handler(
     request: web.Request,
 ) -> web.WebSocketResponse:
@@ -1080,7 +1686,9 @@ async def api_config_handler(
     streams = CONFIG["streams"]
 
     cloud_config = streams["cloud"]
+    imu_config = streams["imu"]
     utlidar_config = streams["utlidar"]
+    utlidar_raw_config = streams["utlidar_raw"]
     scan_config = streams["scan"]
     drow_config = streams["drow3"]
     tracks_config = streams["tracks"]
@@ -1137,7 +1745,11 @@ async def api_config_handler(
                     utlidar_config["enabled"]
                 ),
                 "renderer": utlidar_config["renderer"],
+
+                # Keep source as the default for backward compatibility.
                 "source": {
+                    "id": "points",
+                    "label": "Project normalized — /lidar/points",
                     "rosTopic": utlidar_config["ros_topic"],
                     "rosType": utlidar_config["ros_type"],
                     "transport": "binary-websocket",
@@ -1146,6 +1758,32 @@ async def api_config_handler(
                         utlidar_config["websocket_path"],
                     ),
                 },
+
+                # Unitree view can switch between these sources in-browser.
+                "sources": [
+                    {
+                        "id": "points",
+                        "label": "Project normalized — /lidar/points",
+                        "rosTopic": utlidar_config["ros_topic"],
+                        "rosType": utlidar_config["ros_type"],
+                        "transport": "binary-websocket",
+                        "browserEndpoint": websocket_url_for_request(
+                            request,
+                            utlidar_config["websocket_path"],
+                        ),
+                    },
+                    {
+                        "id": "raw",
+                        "label": "Unitree raw — /utlidar/cloud",
+                        "rosTopic": utlidar_raw_config["ros_topic"],
+                        "rosType": utlidar_raw_config["ros_type"],
+                        "transport": "binary-websocket",
+                        "browserEndpoint": websocket_url_for_request(
+                            request,
+                            utlidar_raw_config["websocket_path"],
+                        ),
+                    },
+                ],
             },
 
             {
@@ -1256,6 +1894,20 @@ async def api_config_handler(
             "cameras": CONFIG["point_cloud"]["cameras"],
         },
 
+        "mid360": {
+            "statusEndpoint": "/api/status",
+            "calibrationEndpoint": "/api/mid360/calibration",
+            "calibration": mid360_calibration_snapshot(),
+            "imu": {
+                "enabled": bool(
+                    imu_config["enabled"]
+                ),
+                "label": imu_config["label"],
+                "rosTopic": imu_config["ros_topic"],
+                "rosType": imu_config["ros_type"],
+            },
+        },
+
         "laserScan": {
             "defaults": {
                 "metersPerHalfView": int(
@@ -1330,6 +1982,104 @@ async def api_config_handler(
     return web.json_response(response)
 
 
+async def api_mid360_calibration_handler(
+    request: web.Request,
+) -> web.Response:
+    """Update live MID-360 correction and slicing values."""
+
+    try:
+        payload = await request.json()
+    except Exception:
+        raise web.HTTPBadRequest(
+            text="Request body must be valid JSON."
+        )
+
+    if not isinstance(payload, dict):
+        raise web.HTTPBadRequest(
+            text="Calibration payload must be a JSON object."
+        )
+
+    updated = mid360_calibration_snapshot()
+
+    numeric_fields = (
+        "roll_deg",
+        "pitch_deg",
+        "yaw_deg",
+        "slice_min_z_m",
+        "slice_max_z_m",
+    )
+
+    for field_name in numeric_fields:
+        if field_name not in payload:
+            continue
+
+        try:
+            value = float(
+                payload[field_name]
+            )
+        except (TypeError, ValueError):
+            raise web.HTTPBadRequest(
+                text=f"{field_name} must be numeric."
+            )
+
+        if not math.isfinite(value):
+            raise web.HTTPBadRequest(
+                text=f"{field_name} must be finite."
+            )
+
+        updated[field_name] = value
+
+    boolean_fields = (
+        "raw_view_enabled",
+        "ground_plane_visible",
+        "hide_below_ground",
+        "slice_enabled",
+    )
+
+    for field_name in boolean_fields:
+        if field_name not in payload:
+            continue
+
+        if not isinstance(
+            payload[field_name],
+            bool,
+        ):
+            raise web.HTTPBadRequest(
+                text=(
+                    f"{field_name} must be "
+                    "true or false."
+                )
+            )
+
+        updated[field_name] = payload[
+            field_name
+        ]
+
+    if (
+        updated["slice_min_z_m"]
+        >= updated["slice_max_z_m"]
+    ):
+        raise web.HTTPBadRequest(
+            text=(
+                "slice_min_z_m must be smaller than "
+                "slice_max_z_m."
+            )
+        )
+
+    with STATE.calibration_lock:
+        STATE.mid360_calibration.update(
+            updated
+        )
+
+    return web.json_response(
+        {
+            "ok": True,
+            "calibration": mid360_calibration_snapshot(),
+        }
+    )
+
+
+
 def message_age_ms(
     timestamp: Optional[float],
 ) -> Optional[int]:
@@ -1349,6 +2099,9 @@ async def api_status_handler(
     """Return runtime state for dashboard diagnostics."""
 
     del request
+
+    with STATE.imu_lock:
+        imu_sample = STATE.latest_imu
 
     response = {
         "server": {
@@ -1375,6 +2128,18 @@ async def api_status_handler(
             ),
         },
 
+        "imu": {
+            "enabled": bool(
+                CONFIG["streams"]["imu"]["enabled"]
+            ),
+            "topic": CONFIG["streams"]["imu"]["ros_topic"],
+            "receivedFrames": STATE.imu_received_count,
+            "dataAgeMs": message_age_ms(
+                STATE.imu_last_received_monotonic
+            ),
+            "sample": imu_sample,
+        },
+
         "utlidar": {
             "enabled": bool(
                 CONFIG["streams"]["utlidar"]["enabled"]
@@ -1386,6 +2151,20 @@ async def api_status_handler(
             ),
             "connectedClients": len(
                 STATE.utlidar_clients
+            ),
+        },
+
+        "utlidarRaw": {
+            "enabled": bool(
+                CONFIG["streams"]["utlidar_raw"]["enabled"]
+            ),
+            "topic": CONFIG["streams"]["utlidar_raw"]["ros_topic"],
+            "receivedFrames": STATE.utlidar_raw_received_count,
+            "dataAgeMs": message_age_ms(
+                STATE.utlidar_raw_last_received_monotonic
+            ),
+            "connectedClients": len(
+                STATE.utlidar_raw_clients
             ),
         },
 
@@ -1448,6 +2227,7 @@ async def application_startup(
 
     STATE.cloud_event = asyncio.Event()
     STATE.utlidar_event = asyncio.Event()
+    STATE.utlidar_raw_event = asyncio.Event()
     STATE.scan_event = asyncio.Event()
     STATE.detection_event = asyncio.Event()
 
@@ -1459,6 +2239,11 @@ async def application_startup(
     if CONFIG["streams"]["utlidar"].get("enabled", False):
         application["utlidar_broadcast_task"] = asyncio.create_task(
             utlidar_broadcast_loop(application)
+        )
+
+    if CONFIG["streams"]["utlidar_raw"].get("enabled", False):
+        application["utlidar_raw_broadcast_task"] = asyncio.create_task(
+            utlidar_raw_broadcast_loop(application)
         )
 
     if CONFIG["streams"]["scan"].get("enabled", False):
@@ -1489,6 +2274,10 @@ async def close_websocket_clients() -> None:
         STATE.utlidar_clients
     )
 
+    utlidar_raw_clients = tuple(
+        STATE.utlidar_raw_clients
+    )
+
     scan_clients = tuple(
         STATE.scan_clients
     )
@@ -1500,6 +2289,7 @@ async def close_websocket_clients() -> None:
     all_clients = (
         *cloud_clients,
         *utlidar_clients,
+        *utlidar_raw_clients,
         *scan_clients,
         *detection_clients,
     )
@@ -1517,6 +2307,7 @@ async def close_websocket_clients() -> None:
 
     STATE.cloud_clients.clear()
     STATE.utlidar_clients.clear()
+    STATE.utlidar_raw_clients.clear()
     STATE.scan_clients.clear()
     STATE.detection_clients.clear()
 
@@ -1529,6 +2320,7 @@ async def application_cleanup(
     task_names = (
         "cloud_broadcast_task",
         "utlidar_broadcast_task",
+        "utlidar_raw_broadcast_task",
         "scan_broadcast_task",
         "detection_broadcast_task",
     )
@@ -1601,6 +2393,11 @@ def create_application() -> web.Application:
         api_status_handler,
     )
 
+    application.router.add_post(
+        "/api/mid360/calibration",
+        api_mid360_calibration_handler,
+    )
+
     # Stream WebSocket routes.
     if CONFIG["streams"]["cloud"].get("enabled", False):
         application.router.add_get(
@@ -1616,6 +2413,14 @@ def create_application() -> web.Application:
                 CONFIG["streams"]["utlidar"]["websocket_path"]
             ),
             utlidar_websocket_handler,
+        )
+
+    if CONFIG["streams"]["utlidar_raw"].get("enabled", False):
+        application.router.add_get(
+            str(
+                CONFIG["streams"]["utlidar_raw"]["websocket_path"]
+            ),
+            utlidar_raw_websocket_handler,
         )
 
     if CONFIG["streams"]["scan"].get("enabled", False):
@@ -1685,6 +2490,13 @@ def main() -> None:
         print(
             f"Unitree chin LiDAR WebSocket: ws://{host}:{port}"
             f"{CONFIG['streams']['utlidar']['websocket_path']}",
+            flush=True,
+        )
+
+    if CONFIG["streams"]["utlidar_raw"].get("enabled", False):
+        print(
+            f"Unitree raw chin LiDAR WebSocket: ws://{host}:{port}"
+            f"{CONFIG['streams']['utlidar_raw']['websocket_path']}",
             flush=True,
         )
 
