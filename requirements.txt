@@ -1,0 +1,4 @@
+aiohttp>=3.8,<4
+numpy>=1.23
+PyYAML>=6.0,<7
+websockets>=10,<16

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+import os
 import threading
 import time
 from pathlib import Path
@@ -96,6 +97,34 @@ def load_configuration() -> dict[str, Any]:
 
 
 CONFIG = load_configuration()
+
+
+def configured_server_host() -> str:
+    return os.environ.get(
+        "UNITREE_DASHBOARD_HOST",
+        str(CONFIG["server"]["host"]),
+    )
+
+
+def configured_server_port() -> int:
+    value = os.environ.get(
+        "UNITREE_DASHBOARD_PORT",
+        str(CONFIG["server"]["port"]),
+    )
+
+    try:
+        port = int(value)
+    except ValueError as error:
+        raise ValueError(
+            "UNITREE_DASHBOARD_PORT must be an integer."
+        ) from error
+
+    if port < 1 or port > 65535:
+        raise ValueError(
+            "UNITREE_DASHBOARD_PORT must be between 1 and 65535."
+        )
+
+    return port
 
 
 # =============================================================================
@@ -2106,7 +2135,7 @@ async def api_status_handler(
     response = {
         "server": {
             "status": "running",
-            "port": CONFIG["server"]["port"],
+            "port": configured_server_port(),
         },
 
         "ros": {
@@ -2466,13 +2495,8 @@ def create_application() -> web.Application:
 def main() -> None:
     application = create_application()
 
-    host = str(
-        CONFIG["server"]["host"]
-    )
-
-    port = int(
-        CONFIG["server"]["port"]
-    )
+    host = configured_server_host()
+    port = configured_server_port()
 
     print(
         f"Unified dashboard: http://{host}:{port}",
